@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "DirectPose.h"
 #include "PoseClip.h"
+#include "PlayerHubAPI.h"
 
 #include <RE/Skyrim.h>
 #include <REX/W32/KERNEL32.h>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace SkyEmote
 {
@@ -56,6 +58,12 @@ namespace SkyEmote
         // The two animation copy sites can run on animation workers.
         std::mutex pose_mutex;
         PoseBinding binding;
+        PlayerHubAPI::PoseWindowHold stream_hold{};
+
+        void CloseStream()
+        {
+            if (stream_hold) PlayerHubAPI::Get()->ClosePoseWindow(std::exchange(stream_hold, 0));
+        }
 
         const RE::hkaSkeleton* Skeleton(const RE::BShkbAnimationGraph& graph)
         {
@@ -211,6 +219,9 @@ namespace SkyEmote
             clip.Sample(0.0, false, binding.sampled);
             binding.active = true;
             observed_root.store(root);
+            if (!stream_hold) {
+                if (auto* hub = PlayerHubAPI::Get()) stream_hold = hub->OpenPoseWindow("SkyEmote");
+            }
             return true;
         }
         return false;
@@ -229,11 +240,13 @@ namespace SkyEmote
         const std::scoped_lock lock(pose_mutex);
         // The next copy restores a retained local only if it still matches our last write.
         binding.active = false;
+        CloseStream();
     }
 
     void DiscardDirectPose()
     {
         const std::scoped_lock lock(pose_mutex);
         ClearBinding();
+        CloseStream();
     }
 }

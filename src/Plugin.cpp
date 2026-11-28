@@ -37,7 +37,7 @@ namespace
         if (!SkyEmote::InstallInput(game / L"Data/SKSE/Plugins/SkyEmote.ini")) {
             SKSE::log::error("Input installation failed. Menu hotkeys will be unavailable");
         }
-    
+
     if (!SkyEmote::InstallDirectPoseHooks())
         SKSE::log::warn("Direct clip playback is unavailable on this runtime");
     SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
