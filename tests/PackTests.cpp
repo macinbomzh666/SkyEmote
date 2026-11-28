@@ -169,9 +169,32 @@ int main(int argc, char** argv)
         command[Json::json_pointer(ep)].erase("event");
         command[Json::json_pointer(ep)]["action"] = "script";
         Reject(command.dump(), ep + "/action");
-        // Both versions accept body-only entries. Expressions require schema 2.
+        // All versions accept graph-event entries. Expressions require schema 2.
         field("/schema", 2, true);
-        field("/schema", 3, false);
+        field("/schema", 3, true);
+        field("/schema", 4, false);
+        auto direct = base;
+        auto& directEmote = direct[Json::json_pointer(ep)];
+        directEmote.erase("event");
+        directEmote["clip"] = "dance.loop";
+        Reject(direct.dump(), ep + "/clip", "schema 3");
+        direct["schema"] = 3;
+        directEmote["setup"] = {{{"clip", "dance.start"}, {"seconds", 1.0}}};
+        const auto directPack = Accept(direct.dump());
+        const auto& directEntry = directPack.categories[0].sections[0].emotes[0];
+        Check(directEntry.event.empty() && directEntry.playback.clip == "dance.loop" &&
+              directEntry.playback.setup[0].event == "dance.start", "Direct clip or setup was lost");
+        Check(directPack.required_files.size() == 2 &&
+              directPack.required_files[0] == SkyEmote::ClipPath(directPack.id, "dance.loop"),
+              "Direct clip requirements were not collected");
+        directEmote["event"] = "IdleWave";
+        Reject(direct.dump(), ep + "/event", "graph-event");
+        directEmote.erase("event");
+        directEmote["clip"] = "../outside";
+        Reject(direct.dump(), ep + "/clip", "clip ID");
+        directEmote["clip"] = "dance.loop";
+        directEmote["setup"][0] = {{"event", "IdleWave"}, {"seconds", 1.0}};
+        Reject(direct.dump(), ep + "/setup/0/clip");
         field("/schema", true, false);
         field("/schema", 1.0, true);
         const auto descriptionPath = ep + "/description";

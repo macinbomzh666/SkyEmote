@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema", "id", "name", "categories"],
   "properties": {
-    "schema": { "enum": [1, 2] },
+    "schema": { "enum": [1, 2, 3] },
     "id": { "$ref": "#/$defs/id" },
     "name": { "$ref": "#/$defs/name" },
     "aliases": {
@@ -38,6 +38,20 @@
       } } }
     }
   },
+  "allOf": [
+    {
+      "if": { "properties": { "schema": { "enum": [1, 2] } } },
+      "then": {
+        "properties": {
+          "categories": { "items": { "properties": {
+            "sections": { "items": { "properties": {
+              "emotes": { "items": { "not": { "required": ["clip"] } } }
+            } } }
+          } } }
+        }
+      }
+    }
+  ],
   "$defs": {
     "id": {
       "type": "string",
@@ -77,6 +91,22 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/emote" }
         }
+      }
+    },
+    "clip_id": {
+      "allOf": [
+        { "$ref": "#/$defs/id" },
+        { "not": { "pattern": "\\.$" } }
+      ]
+    },
+    "clip_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clip", "seconds"],
+      "properties": {
+        "clip": { "$ref": "#/$defs/clip_id" },
+        "seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "state_after": { "$ref": "#/$defs/name" }
       }
     },
     "step": {
@@ -124,13 +154,19 @@
       "additionalProperties": false,
       "required": ["id", "name"],
       "oneOf": [
-        { "required": ["event", "mode"], "not": { "required": ["action"] } },
+        { "required": ["event", "mode"], "not": { "required": ["action"] },
+          "properties": { "setup": { "items": { "$ref": "#/$defs/step" } } } },
+        { "required": ["clip", "mode"], "not": { "anyOf": [
+          { "required": ["action"] }, { "required": ["event"] }, { "required": ["idle_form"] },
+          { "required": ["repeat_interval_seconds"] }, { "required": ["allow_movement"] }
+        ] }, "properties": { "setup": { "items": { "$ref": "#/$defs/clip_step" } } } },
         { "required": ["action"], "propertyNames": { "enum": ["id", "name", "action"] } }
       ],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "name": { "$ref": "#/$defs/name" },
         "description": { "$ref": "#/$defs/name" },
+        "clip": { "$ref": "#/$defs/clip_id" },
         "event": {
           "type": "string",
           "minLength": 1,
@@ -155,7 +191,7 @@
         "requires_state": { "$ref": "#/$defs/name" },
         "entry_seconds": { "type": "number", "exclusiveMinimum": 0 },
         "state_only": { "type": "boolean" },
-        "setup": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "setup": { "type": "array" },
         "face": { "$ref": "#/$defs/face" }
       },
       "allOf": [

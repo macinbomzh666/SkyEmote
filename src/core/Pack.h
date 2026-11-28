@@ -77,6 +77,8 @@ namespace SkyEmote
         // Native IDLE forms establish engine action context that a bare graph event can lack.
         std::optional<IdleForm> idle_form;
         std::optional<FacePose> face;
+        // Direct playback uses pack-local clip IDs for the main action and setup steps.
+        std::string clip;
     };
 
     enum class EmoteAction { Play, Stop };
@@ -154,6 +156,7 @@ namespace SkyEmote
     };
 
     bool ValidId(std::string_view value);
+    std::string ClipPath(std::string_view pack, std::string_view clip);
     std::vector<std::string> CheckPackFiles(const Pack& pack, const std::filesystem::path& data);
     std::string CheckGraphRevision(const GraphRequirement& requirement, bool inspected,
         std::optional<std::int32_t> revision);

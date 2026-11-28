@@ -4,15 +4,15 @@ Place each UTF-8 JSON manifest in `SKSE/Plugins/SkyEmote/Packs/`.
 The format is defined by [pack.schema.json](pack.schema.json). The bundled
 [vanilla manifest](../assets/SKSE/Plugins/SkyEmote/Packs/vanilla.json) is an example.
 
-`schema` selects format version 1 or 2. Existing version 1 packs load as written.
-Use version 2 to add facial expressions. `id` is a stable, lowercase identifier;
+`schema` selects format version 1, 2, or 3. Use version 2 or later for facial
+expressions and version 3 for direct clip playback. Existing packs load as written. `id` is a stable, lowercase identifier;
 `name` is the displayed label. Category IDs are unique within a pack, section
 IDs within their category, and emote IDs across the entire pack. Pack IDs are
 unique across installed manifests. Preserve IDs when renaming or moving emotes:
 the pair `(pack ID, emote ID)` identifies a favorite independently of its labels.
 
 Array order defines the display order of categories, sections and emotes.
-Each emote names one animation graph `event`, preserving its exact case.
+A graph-driven emote names one animation graph `event`, preserving its exact case.
 `mode: "once"` describes a one-shot animation. Native one-shots finish when the
 graph reports `IdleStop`. Optional `duration_seconds` supplies a positive finite
 fallback timeout, which stops the animation if no completion arrives. Omit this
@@ -26,7 +26,12 @@ Set the interval to the clip's actual duration to avoid cutting off its motion.
 
 `duration_seconds` is valid only for `once`. `repeat_interval_seconds` is valid
 only for `loop`. Omit unused timing fields instead of setting them to zero.
-Manifests contain event names, not scripts or animation-file paths.
+Schema 3 also supports a `clip` ID in place of `event`. A pack can contain both
+kinds of emote. Put each clip at
+`SKSE/Plugins/SkyEmote/Clips/<pack-id>/<clip-id>.sep`. The loader checks these
+files automatically. Direct setup steps use `clip` with the existing timing
+and state fields. `idle_form`, `allow_movement`, and
+`repeat_interval_seconds` apply to graph-driven entries.
 
 Some native animations require Skyrim's idle-form entry path. Optional
 `idle_form: "Skyrim.esm|000F64D8"` selects an IDLE record for the main action.
