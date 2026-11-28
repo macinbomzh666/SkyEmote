@@ -71,7 +71,7 @@ add_commonlibsse_plugin(SkyEmote
     AUTHOR Macinbomzh
     USE_ADDRESS_LIBRARY
     SOURCES src/Plugin.cpp src/core/Playback.cpp src/core/FacePlayback.cpp src/core/Renderer.cpp src/core/Menu.cpp
-        src/core/Input.cpp src/core/MenuCamera.cpp src/core/PackWarnings.cpp
+        src/core/Input.cpp src/core/MenuCamera.cpp src/core/PackWarnings.cpp src/core/DirectPose.cpp
 )
 target_link_libraries(SkyEmote PRIVATE SkyEmoteCore SkyEmoteImGui)
 target_precompile_headers(SkyEmote PRIVATE src/PCH.h)
