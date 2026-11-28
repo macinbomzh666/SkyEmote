@@ -2,6 +2,7 @@
 #include <SKSE/SKSE.h>
 
 #include "core/Pack.h"
+#include "core/DirectPose.h"
 #include "core/Playback.h"
 #include "core/Renderer.h"
 #include "core/Input.h"
@@ -36,7 +37,10 @@ namespace
         if (!SkyEmote::InstallInput(game / L"Data/SKSE/Plugins/SkyEmote.ini")) {
             SKSE::log::error("Input installation failed. Menu hotkeys will be unavailable");
         }
-        SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
+    
+    if (!SkyEmote::InstallDirectPoseHooks())
+        SKSE::log::warn("Direct clip playback is unavailable on this runtime");
+    SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
         const auto old_directory = SKSE::log::log_directory();
         SkyEmote::LoadMenuFavorites(game / L"Data/SKSE/Plugins/SkyEmote.favorites.json",
             old_directory ? *old_directory / L"SkyEmote/favorites.json" : std::filesystem::path{});
@@ -81,7 +85,7 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
 
     // Keep previous launches as well as bounding this run's diagnostics. CommonLib's
     // logRotate rotates on launch but has no per-file size setting, so replace its sink.
-    SKSE::Init(skse, {.log = false, .trampoline = true, .trampolineSize = 64});
+    SKSE::Init(skse, {.log = false, .trampoline = true, .trampolineSize = 96});
     try {
         const auto directory = SKSE::log::log_directory();
         if (!directory) throw std::runtime_error("SKSE log directory unavailable");
@@ -110,7 +114,7 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
                 SKSE::log::info("Initial gameplay fallback armed={}", initial_gameplay.Waiting());
             } else if (message->type == SKSE::MessagingInterface::kPreLoadGame) {
                 initial_gameplay.UseLoadLifecycle();
-                SkyEmote::ReleasePlaybackFaceBeforeLoad();
+                SkyEmote::ReleasePlaybackBeforeLoad();
                 SetGameplayReady(false, "PreLoadGame");
             } else if (message->type == SKSE::MessagingInterface::kPostLoadGame ||
                        message->type == SKSE::MessagingInterface::kNewGame) {
