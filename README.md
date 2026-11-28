@@ -3,6 +3,11 @@
 An SKSE emote menu with a bundled vanilla catalogue, favorites and optional
 animation packs. Press `[` during gameplay to open it.
 
+SkyEmote 1.4 supports direct pose packs on Skyrim 1.5.97, 1.6.1170, and
+1.7.104. These packs play locally without a behavior patch. If PlayerHub 3.2.0
+or newer exposes its API, SkyEmote also requests a pose stream during direct
+playback.
+
 See [settings and usage](docs/settings.md), the [pack format](docs/packs.md)
 and [third-party notices](THIRD_PARTY_NOTICES.md).
 

@@ -42,6 +42,33 @@ wrong form types, mismatched events and rejected starts produce playback errors.
 Setup steps still send their graph events directly. Started native forms also
 use Skyrim's standalone idle-form exit during Stop or unrelated replacement.
 
+## Direct pose clips
+
+A direct clip applies bone-local animation to the player's third-person model.
+It supports in-place one-shots, loops and timed setup steps. A one-shot ends
+at the clip's duration by default. `duration_seconds` overrides that stop time.
+A setup clip runs once and holds its last sample if its step lasts longer.
+Direct clips leave actor locomotion, native root control, and bone scale to
+Skyrim. Use graph-driven entries for animations that depend on props, Havok
+annotations, or engine-driven movement.
+
+`.sep` files use this little-endian binary layout:
+
+| Field | Format |
+| --- | --- |
+| Signature | Four ASCII bytes `SEP1` |
+| Track count | Unsigned 32-bit integer |
+| Frame count | Unsigned 32-bit integer, at least two |
+| Duration | Positive float32 seconds from the first to the last frame |
+| Each track | Unsigned 8-bit name length, unsigned 32-bit sample count, then the bone name bytes |
+| Each sample | Seven float32 values ordered translation XYZ and quaternion XYZW |
+
+A track has either one constant sample or one sample per frame. Frames are
+uniformly spaced across the duration. Bone names match Skyrim's animation
+skeleton, which binds tracks for NPC COM and its descendants. Author matching
+first and last poses for a seamless loop. The reader requires finite values
+and unique nonempty bone names.
+
 Unknown fields and unsupported schema versions are invalid. A valid event name
 does not establish that the animation graph contains it.
 
