@@ -163,11 +163,18 @@ namespace SkyEmote
         if (installed.load()) return true;
         const auto runtime = REL::Module::get().version();
         if (runtime != SKSE::RUNTIME_SSE_1_5_97 && runtime != SKSE::RUNTIME_SSE_1_6_1170 &&
-            runtime != SKSE::RUNTIME_SSE_1_7_104) return false;
+            runtime != SKSE::RUNTIME_SSE_1_6_1179 && runtime != SKSE::RUNTIME_SSE_1_7_104) return false;
         const REL::Relocation<std::uintptr_t> copy{RELOCATION_ID(62416, 63358), REL::VariantOffset(0x267, 0x319, 0)};
         const REL::Relocation<std::uintptr_t> deferred{RELOCATION_ID(62417, 63359), REL::VariantOffset(0x66, 0x77, 0)};
-        for (const auto site : {copy.address(), deferred.address()})
-            if (*reinterpret_cast<const std::uint8_t*>(site) != 0xE8) return false;
+        const auto text = REL::Module::get().segment(REL::Segment::textx);
+        for (const auto site : {copy.address(), deferred.address()}) {
+            if (text.size() < 5 || site < text.address() || site - text.address() > text.size() - 5 ||
+                *reinterpret_cast<const std::uint8_t*>(site) != 0xE8) {
+                SKSE::log::error("Expected skeleton-copy call at Skyrim offset {:#x}",
+                    site - REL::Module::get().base());
+                return false;
+            }
+        }
         PoseCopy<0>::Install(copy.address());
         PoseCopy<1>::Install(deferred.address());
         installed.store(true);
