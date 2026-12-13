@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "StateSequence.h"
+#include "PlaybackWindow.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -19,6 +20,31 @@ int main()
 {
     using namespace SkyEmote;
     try {
+        struct TestHub
+        {
+            unsigned grant{}, opened{}, closed{}, last{};
+            unsigned OpenPoseWindow(const char*) { ++opened; return grant; }
+            void ClosePoseWindow(unsigned hold) { ++closed; last = hold; }
+        } hub;
+        PlaybackWindow<TestHub> window;
+        window.Open(nullptr);
+        window.Close();
+        Check(!hub.opened && !hub.closed, "Solo playback needs no PlayerHub");
+        window.Open(&hub);
+        window.Close();
+        Check(hub.opened == 1 && !hub.closed, "A refused hold must not be released");
+        hub.grant = 91;
+        window.Open(&hub);
+        window.Open(&hub);
+        window.Open(&hub);
+        Check(hub.opened == 2 && !hub.closed, "Setup, entry and main should share a window");
+        window.Close();
+        window.Close();
+        Check(hub.closed == 1 && hub.last == 91, "Stop and preload should release exactly once");
+        hub.grant = 102;
+        window.Open(&hub);
+        window.Close();
+        Check(hub.opened == 3 && hub.closed == 2 && hub.last == 102, "Replacement needs its own hold");
         PlaybackOptions page;
         page.mode = PlaybackMode::Loop;
         page.state_scope = "vanilla";

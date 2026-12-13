@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Playback.h"
+#include "PlaybackWindow.h"
+#include "PlayerHubAPI.h"
 #include "DirectPose.h"
 #include "PoseClip.h"
 #include "FacePlayback.h"
@@ -116,6 +118,7 @@ namespace SkyEmote
 
         // Only main-thread tasks and the input callback may change playback state.
         std::optional<Playback> playback;
+        PlaybackWindow<PlayerHubAPI::IVPlayerHub1> playback_window;
         struct MovementRecovery
         {
             std::uint64_t session;
@@ -186,9 +189,10 @@ namespace SkyEmote
                 playback ? playback->options.state_scope : ""));
         }
 
-        void ForgetPlayback(bool publish_status = true)
+        void ForgetPlayback(bool publish_status = true, bool keep_window = false)
         {
             if (playback && playback->Direct()) StopDirectPose();
+            if (!keep_window) playback_window.Close();
             if (playback && playback->face.Active() && playback->session == session_id.load()) {
                 ReleaseFace(playback->face, RE::PlayerCharacter::GetSingleton());
             }
@@ -544,6 +548,9 @@ namespace SkyEmote
                 }
                 return;
             }
+            // Graph events, PlayIdle forms and direct clips all reach this point
+            // after Skyrim accepts the step. Rejected attempts open no window.
+            playback_window.Open(PlayerHubAPI::Get());
             SKSE::log::debug("Playback step accepted: request={} step={} event={} main={} waitSeconds={} elapsedBeforeAcceptance={}",
                 playback->request, playback->step_index, step.event, main, step.seconds, playback->elapsed);
             playback->step_started = true;
@@ -874,7 +881,7 @@ namespace SkyEmote
                 ResetGraph(player, playback->native_idle_started);
             }
             // Publish one replacement snapshot, without briefly showing an empty state in between.
-            ForgetPlayback(false);
+            ForgetPlayback(false, plan.reuse);
             playback.emplace(Playback{event, name.empty() ? animation : name, options,
                 session_id.load(), request, RE::NiPointer<RE::NiAVObject>(player->Get3D(false))});
             playback->direct_clips = std::move(direct_clips);
@@ -1007,6 +1014,7 @@ namespace SkyEmote
 
     void ReleasePlaybackBeforeLoad()
     {
+        playback_window.Close();
         DiscardDirectPose();
         auto* player = RE::PlayerCharacter::GetSingleton();
         ReleaseDeferredFace(player);

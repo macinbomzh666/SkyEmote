@@ -5,8 +5,10 @@ animation packs. Press `[` during gameplay to open it.
 
 SkyEmote 1.4 supports direct pose packs on Skyrim 1.5.97, 1.6.1170, and
 1.7.104. GOG 1.6.1179 is available for testing in 1.4.1. These packs play
-locally without a behavior patch. If PlayerHub 3.2.0 or newer exposes its API,
-SkyEmote also requests a pose stream during direct playback.
+locally without a behavior patch. Solo playback works without PlayerHub.
+When PlayerHub 3.2.0 or newer exposes its API, SkyEmote requests a pose
+stream for every accepted animation, including schema v1 and v2 packs
+such as GSPoses.
 
 See [settings and usage](docs/settings.md), the [pack format](docs/packs.md)
 and [third-party notices](THIRD_PARTY_NOTICES.md).
