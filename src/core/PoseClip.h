@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <expected>
 #include <iosfwd>
 #include <span>

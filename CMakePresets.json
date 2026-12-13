@@ -38,16 +38,14 @@
       "configurePreset": "linux",
       "targets": [
         "package"
-      ],
-      "jobs": 4
+      ]
     },
     {
       "name": "dependencies",
       "configurePreset": "dependencies",
       "targets": [
         "install"
-      ],
-      "jobs": 4
+      ]
     },
     {
       "name": "checks",
@@ -61,9 +59,9 @@
         "SkyEmoteStartupTests",
         "SkyEmoteMenuSelectionTests",
         "SkyEmoteInputPolicyTests",
-        "SkyEmoteFacePresetsTests"
-      ],
-      "jobs": 4
+        "SkyEmoteFacePresetsTests",
+        "SkyEmotePoseClipTests"
+      ]
     }
   ],
   "testPresets": [
