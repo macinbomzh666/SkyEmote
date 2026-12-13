@@ -19,3 +19,5 @@ and linking exceptions. Preserve the MIT grant for the original SkyEmote files.
 The Linux build uses spdlog's standard-library formatting backend. The package
 includes the license texts listed above. A binary release must also provide its
 corresponding source and build material under the applicable dependency terms.
+
+The source includes the [V5 integration header for Risa’s All In One Menu](https://risas-all-in-one-menu.pages.dev/for-mod-authors/).

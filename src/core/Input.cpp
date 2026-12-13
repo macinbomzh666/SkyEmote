@@ -5,6 +5,7 @@
 #include "FacePresets.h"
 #include "Menu.h"
 #include "MenuCamera.h"
+#include "RisaMenu.h"
 #include "Playback.h"
 #include "Startup.h"
 #include <RE/B/BSInputDeviceManager.h>
@@ -53,6 +54,7 @@ namespace SkyEmote
 
         // Settings edits originate on the render thread. Input reads them on the game thread,
         // so atomics make changes live without passing ImGui state into input callbacks.
+        PlayerMods::RisaMenu launcher{IsMenuOpen};
         std::atomic<unsigned> menu_key{26};
         // Zero leaves the optional global Stop shortcut unbound.
         std::atomic<unsigned> stop_key{0};
@@ -359,6 +361,12 @@ namespace SkyEmote
 
         void UpdateInput()
         {
+            const auto request = launcher.Pending() ? launcher.Take(CanOpen() && capture_mode.load() != InputMode::Quick) :
+                PlayerMods::RisaMenu::Request::None;
+            if (request == PlayerMods::RisaMenu::Request::Open && capture_mode.load() == InputMode::None)
+                ChangeCapture(InputMode::Menu, "Risa");
+            else if (request == PlayerMods::RisaMenu::Request::Close && IsMenuOpen())
+                ChangeCapture(InputMode::None, "Risa");
             if (context_cleanup_pending.load()) ReleaseCursorContext();
             const auto mode = capture_mode.load();
             const auto focused = HasFocus();
@@ -473,7 +481,7 @@ namespace SkyEmote
         {
             const auto binding = key_capture.load();
             const auto command = ChooseInputCommand(code, CurrentBindings(), {
-                capture_mode.load(), binding, text_input.load(), CanOpen(), CanUseGameplayBindings(true)});
+                capture_mode.load(), binding, text_input.load(), CanOpen(), CanUseGameplayBindings(true), launcher.NativeHotkey()});
             switch (command) {
             case InputCommand::Bind:
                 rebound = true;
@@ -561,7 +569,7 @@ namespace SkyEmote
                     static bool first_keyboard = true;
                     if (first_keyboard) SKSE::log::info("Input hook received a keyboard press");
                     first_keyboard = false;
-                    if (code == menu_key.load()) {
+                    if (launcher.NativeHotkey() && code == menu_key.load()) {
                         auto* player = RE::PlayerCharacter::GetSingleton();
                         auto* ui = RE::UI::GetSingleton();
                         SKSE::log::info("Menu key received: scan={} open={} canOpen={} session={} readySession={} renderer={} focus={} player={} loaded3D={} dead={} ui={} paused={} applicationMenu={} textInput={} keyCapture={}",
@@ -643,6 +651,8 @@ namespace SkyEmote
             .capturing_quick_emote_key = binding == KeyCapture::Quick,
             .quick_emote_timeout = quick_timeout_seconds};
     }
+
+    std::string LauncherKey() { return launcher.LauncherKey(); }
 
     std::string MenuKeyLabel(unsigned scan_code)
     {
@@ -796,6 +806,14 @@ namespace SkyEmote
         });
     }
 
+    void RegisterWithRisa(const std::filesystem::path& ini)
+    {
+        settings_file = ini;
+        const auto key = ReadInputKey(L"MenuKey", L"26");
+        const auto label = MenuKeyLabel(key && ValidInputBinding(*key, KeyCapture::Menu, {}) ? *key : 26);
+        launcher.Connect("Macinbomzh.SkyEmote.Menu", "SkyEmote", label.c_str());
+    }
+
     bool InstallInput(const std::filesystem::path& ini)
     {
         if (installed) {
@@ -887,6 +905,7 @@ namespace SkyEmote
 
     void SetInputReady(bool value)
     {
+        launcher.SetReady(false);
         const auto session = ++input_session_id;
         SKSE::log::info("Input readiness requested: session={} ready={}", session, value);
         if (const auto* tasks = SKSE::GetTaskInterface()) {
@@ -900,6 +919,7 @@ namespace SkyEmote
                 owned_buttons.clear();
                 if (value) {
                     ready_session_id.store(session);
+                    launcher.SetReady(installed);
                     SKSE::log::info("Input session ready: {}", session);
                 }
             });
@@ -913,7 +933,8 @@ namespace SkyEmote
         if (renderer_available.exchange(renderer_ready) != renderer_ready) {
             SKSE::log::info("Input renderer availability: {}", renderer_ready);
         }
-        if ((capture_mode.load() == InputMode::None && !context_cleanup_pending.load()) || update_pending.exchange(true)) {
+        if ((capture_mode.load() == InputMode::None && !context_cleanup_pending.load() && !launcher.Pending()) ||
+            update_pending.exchange(true)) {
             return;
         }
         const auto* tasks = SKSE::GetTaskInterface();

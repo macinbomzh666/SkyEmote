@@ -8,7 +8,8 @@ namespace SkyEmote
     {
         if (context.mode == InputMode::Quick) return code == 1 ? InputCommand::EndQuick : InputCommand::QuickFavorite;
         if (context.mode == InputMode::Menu && context.binding != KeyCapture::None) return InputCommand::Bind;
-        if (code == keys.menu && !context.typing && (context.mode == InputMode::Menu || context.can_open)) {
+        if (context.menu_hotkey_enabled && code == keys.menu && !context.typing &&
+            (context.mode == InputMode::Menu || context.can_open)) {
             return InputCommand::ToggleMenu;
         }
         if (context.mode == InputMode::None && !context.typing && context.gameplay_bindings) {

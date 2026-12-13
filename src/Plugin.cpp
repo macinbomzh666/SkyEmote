@@ -107,7 +107,10 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
             SKSE::log::info("SKSE lifecycle message: type={} dataPresent={} length={}",
                 message->type, message->data != nullptr, message->dataLen);
             std::lock_guard lock(startup_mutex);
-            if (message->type == SKSE::MessagingInterface::kDataLoaded) {
+            if (message->type == SKSE::MessagingInterface::kPostLoad) {
+                const auto game = std::filesystem::path(REL::Module::get().filePath().data()).parent_path();
+                SkyEmote::RegisterWithRisa(game / L"Data/SKSE/Plugins/SkyEmote.ini");
+            } else if (message->type == SKSE::MessagingInterface::kDataLoaded) {
                 LoadGameData();
                 if (!SkyEmote::InstallRenderer()) SKSE::log::error("Renderer installation failed. Menu drawing will be unavailable");
                 initial_gameplay.DataLoaded();

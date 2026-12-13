@@ -133,6 +133,17 @@ int main()
     try {
         InputBindings keys{26, 27, 28};
         KeyContext context{InputMode::None, KeyCapture::None, false, true, true};
+        // A launcher owns only the menu listener, including while the window is open.
+        context.menu_hotkey_enabled = false;
+        Check(ChooseInputCommand(26, keys, context) == InputCommand::None, "Disabled menu key opened the window");
+        Check(ChooseInputCommand(27, keys, context) == InputCommand::Stop, "Launcher disabled Stop");
+        Check(ChooseInputCommand(28, keys, context) == InputCommand::BeginQuick, "Launcher disabled Quick");
+        context.mode = InputMode::Menu;
+        Check(ChooseInputCommand(26, keys, context) == InputCommand::None, "Disabled menu key closed the window");
+        Check(ChooseInputCommand(1, keys, context) == InputCommand::CloseMenu, "Launcher disabled Escape");
+        context.mode = InputMode::None;
+        context.menu_hotkey_enabled = true;
+        Check(ChooseInputCommand(26, keys, context) == InputCommand::ToggleMenu, "Exclusion must restore the menu key");
         // Global shortcuts yield to typing and foreign contexts. Stop remains
         // available without a renderer, including the adapter's allowed TFC context.
         Check(ChooseInputCommand(27, keys, context) == InputCommand::Stop, "Stop was not routed");

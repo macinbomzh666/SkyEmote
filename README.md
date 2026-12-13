@@ -1,7 +1,8 @@
 # SkyEmote
 
 An SKSE emote menu with a bundled vanilla catalogue, favorites and optional
-animation packs. Press `[` during gameplay to open it.
+animation packs. Press `[` during gameplay or select SkyEmote from Risa’s
+All In One Menu when it manages the shortcut.
 
 SkyEmote 1.4 supports direct pose packs on Skyrim 1.5.97, 1.6.1170, and
 1.7.104. GOG 1.6.1179 is available for testing in 1.4.1. These packs play

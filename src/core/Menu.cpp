@@ -398,12 +398,17 @@ namespace SkyEmote
             ImGui::TextWrapped("1.0 follows Skyrim's menu cursor. Resolution is handled by the game. Changes apply immediately.");
             if (!settings.sensitivity_limits_available) ImGui::TextWrapped("Skyrim's sensitivity limits are unavailable.");
             ImGui::Spacing();
-            const auto key = settings.capturing_key ? std::string("Press a key...") : MenuKeyLabel(settings.menu_key);
-            if (ImGui::Button((key + "###menu-key").c_str())) CaptureMenuKey(!settings.capturing_key);
-            ImGui::SameLine();
-            ImGui::TextUnformatted("Open menu key");
-            ImGui::TextWrapped(settings.capturing_key ? "Press a keyboard key. Escape restores [." :
-                "Click the binding to change it. Escape always closes the menu.");
+            if (const auto launcher = LauncherKey(); !launcher.empty()) {
+                ImGui::Text("Risa menu key    %s", launcher.c_str());
+                ImGui::TextWrapped("Change this key in Risa. Escape also closes SkyEmote.");
+            } else {
+                const auto key = settings.capturing_key ? std::string("Press a key...") : MenuKeyLabel(settings.menu_key);
+                if (ImGui::Button((key + "###menu-key").c_str())) CaptureMenuKey(!settings.capturing_key);
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Open menu key");
+                ImGui::TextWrapped(settings.capturing_key ? "Press a keyboard key. Escape restores [." :
+                    "Click the binding to change it. Escape always closes the menu.");
+            }
             ImGui::Spacing();
             const auto stop = settings.capturing_stop_key ? std::string("Press a key...") :
                 settings.stop_key ? MenuKeyLabel(settings.stop_key) : "...";

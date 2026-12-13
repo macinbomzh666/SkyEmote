@@ -1,5 +1,14 @@
 # Settings
 
+## Optional launcher
+
+Risa’s All In One Menu can open and close SkyEmote through its V5 interface.
+Risa manages the main menu shortcut while the entry is included. Exclude
+SkyEmote to use your own menu key again. Your configuration, Quick Emote,
+Stop and favorite bindings are unchanged. The menu key
+also works when Risa is absent or registration fails. While Risa manages
+SkyEmote, Settings shows the configured Risa launcher key.
+
 Edit `Data/SKSE/Plugins/SkyEmote.ini` before starting Skyrim:
 
 ```ini

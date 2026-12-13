@@ -27,6 +27,7 @@ namespace SkyEmote
         bool typing;
         bool can_open;
         bool gameplay_bindings;
+        bool menu_hotkey_enabled = true;
     };
 
     // The adapter checks capture validity before routing each press.

@@ -6,6 +6,7 @@
 
 namespace SkyEmote
 {
+    std::string LauncherKey();
     struct FaceOverrideSettings;
 
     struct InputSettings
@@ -51,6 +52,7 @@ namespace SkyEmote
     bool InstallInput(const std::filesystem::path& ini);
     void SetInputReady(bool ready);
     void QueueInputUpdate(bool renderer_ready);
+    void RegisterWithRisa(const std::filesystem::path& ini);
     void FeedMenuInput();
     void SetMenuTextInput(bool active);
 }
