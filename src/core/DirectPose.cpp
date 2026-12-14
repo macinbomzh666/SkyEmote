@@ -71,12 +71,13 @@ namespace SkyEmote
             Pairing::Clock::time_point previous_copy{};
             Pairing::Clock::time_point local_sampled{};
             std::optional<Pairing::Clock::time_point> last_progress;
+            double last_progress_phase{};
             std::vector<std::size_t> probes;
             std::vector<PoseSample> comparison;
             std::array<RE::NiMatrix3, 8> previous_rotations{};
             RE::NiPoint3 previous_center{};
             bool loop{};
-            bool observe_only{};
+            bool track_phase{};
             bool have_baseline{};
             bool showing{};
             float blend{};
@@ -342,22 +343,34 @@ namespace SkyEmote
             }
 
             const auto elapsed = std::chrono::duration<double>(now - partner.start).count();
-            bool matched = false;
-            for (int i = -1; i <= 18 && !matched; ++i) {
+            std::optional<double> matched_phase;
+            float best_error{};
+            for (int i = -1; i <= 18; ++i) {
                 const auto phase = std::max(0.0, elapsed - .05 * i);
                 partner.clip->Sample(phase, partner.loop, partner.comparison);
                 const auto& t = partner.comparison[*target.bones.front().track].translation;
                 const RE::NiPoint3 position{t[0], t[1], t[2]};
-                if ((position - center->translate).SqrLength() > 144.0F) continue;
+                const auto distance = (position - center->translate).SqrLength();
+                if (distance > 144.0F) continue;
                 std::size_t agreeing = 0;
+                auto error = distance / 144.0F;
                 for (std::size_t j = 0; j < partner.probes.size(); ++j) {
                     const auto& q = partner.comparison[*target.bones[partner.probes[j]].track].rotation;
                     const auto expected = RE::NiQuaternion(q[3], q[0], q[1], q[2]).ToRotation();
-                    agreeing += RotationDistance(expected, observed[j]) < .25F;
+                    const auto rotation = RotationDistance(expected, observed[j]);
+                    agreeing += rotation < .25F;
+                    error += rotation;
                 }
-                matched = agreeing + 1 >= partner.probes.size();
+                if (agreeing + 1 < partner.probes.size()) continue;
+                // For a staged action, a moving pose needs to match the later
+                // part of the clip before it can authorize the receiver's fall.
+                if (!matched_phase || error < best_error) {
+                    matched_phase = phase;
+                    best_error = error;
+                }
+                if (!partner.track_phase) break;
             }
-            if (!matched) return false;
+            if (!matched_phase) return false;
 
             if (!partner.have_baseline) {
                 partner.have_baseline = true;
@@ -368,6 +381,7 @@ namespace SkyEmote
                 const auto distance = (center->translate - partner.previous_center).SqrLength();
                 if (moving < 2 && distance < .6F) return true;
                 partner.last_progress = now;
+                partner.last_progress_phase = *matched_phase;
             }
             partner.previous_rotations = observed;
             partner.previous_center = center->translate;
@@ -412,16 +426,14 @@ namespace SkyEmote
             if (now >= partner.next_check) {
                 partner.next_check = now + 100ms;
                 const auto matched = PartnerPoseMatches(graph, partner, now);
-                // Staged actions only observe the partner. Never supply the
-                // matching pose that authorizes a local staged fall ourselves.
-                if (partner.observe_only) return;
+                // The observation above follows RestorePose and precedes the
+                // redraw. A locally drawn pose cannot authorize a staged fall.
                 const auto show = Pairing::MayShowPartnerPose(partner.showing, matched, partner.last_progress, now);
                 if (show != partner.showing) {
                     SKSE::log::info("Paired partner pose: {}", show ? "local sync active" : "returned to PlayerHub");
                     partner.showing = show;
                 }
             }
-            if (partner.observe_only) return;
             partner.blend = std::clamp(partner.blend + (partner.showing ? blend_step : -blend_step), 0.0F, 1.0F);
             if (partner.blend > 0.0F) WritePose(graph, target, partner.blend);
         }
@@ -565,7 +577,7 @@ namespace SkyEmote
     }
 
     bool StartPairedPartnerPose(RE::Actor& actor, std::shared_ptr<const PoseClip> clip, Pairing::Clock::time_point start,
-        bool loop, bool observe_only)
+        bool loop, bool track_phase)
     {
         RE::BSAnimationGraphManagerPtr manager;
         auto* root = actor.Get3D(false);
@@ -591,7 +603,7 @@ namespace SkyEmote
             }
             partner.clip = std::move(clip);
             partner.loop = loop;
-            partner.observe_only = observe_only;
+            partner.track_phase = track_phase;
             partner.start = start;
             partner.next_check = start;
             partner.previous_copy = partner.local_sampled = Pairing::Clock::now();
@@ -610,17 +622,18 @@ namespace SkyEmote
         const auto* root = actor.Get3D(false);
         const std::scoped_lock lock(pose_mutex);
         if (!partner_pose.binding.active || !root || partner_pose.binding.root.get() != root) return false;
-        if (!partner_pose.observe_only) partner_pose.clip->Sample(elapsed, partner_pose.loop, partner_pose.binding.sampled);
+        partner_pose.clip->Sample(elapsed, partner_pose.loop, partner_pose.binding.sampled);
         partner_pose.local_sampled = Pairing::Clock::now();
         return true;
     }
 
-    bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since)
+    bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since, double minimum_phase)
     {
         const auto* root = actor.Get3D(false);
         const std::scoped_lock lock(pose_mutex);
         return root && partner_pose.binding.active && partner_pose.binding.root.get() == root &&
-            partner_pose.last_progress && *partner_pose.last_progress >= since;
+            partner_pose.last_progress && *partner_pose.last_progress >= since &&
+            partner_pose.last_progress_phase >= minimum_phase;
     }
 
     void StopPairedPartnerPose()

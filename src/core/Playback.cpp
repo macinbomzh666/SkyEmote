@@ -612,9 +612,11 @@ namespace SkyEmote
             const bool receiver = playback->staged_pair &&
                 playback->staged_pair->kind == Pairing::Part::FinisherReceiver;
             const auto partner = receiver ? playback->paired_partner.get() : RE::NiPointer<RE::Actor>{};
-            // Require recent motion from the performer before the receiver leaves pose playback.
+            // A delayed early pose can look recent after the performer has dropped out.
+            // Require motion well into the final part of the clip.
+            const auto minimum_phase = seconds * .55;
             const bool can_knock_down = partner && playback->clip_elapsed <= seconds + 0.25 &&
-                PairedPartnerHasProgress(*partner, now - 650ms);
+                PairedPartnerHasProgress(*partner, now - 650ms, minimum_phase);
             ForgetPlayback();
             if (can_knock_down) {
                 auto* process = player.GetActorRuntimeData().currentProcess;

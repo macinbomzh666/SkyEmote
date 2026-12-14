@@ -19,8 +19,8 @@ namespace SkyEmote
     bool StartDirectPose(RE::PlayerCharacter& player, const PoseClip& clip);
     bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop);
     bool StartPairedPartnerPose(RE::Actor& actor, std::shared_ptr<const PoseClip> clip, Pairing::Clock::time_point start,
-        bool loop, bool observe_only);
-    bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since);
+        bool loop, bool track_phase);
+    bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since, double minimum_phase = 0.0);
     bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed);
     void StopPairedPartnerPose();
     void StopDirectPose();
