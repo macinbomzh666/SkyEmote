@@ -5,6 +5,7 @@
 #include "FacePresets.h"
 #include "Menu.h"
 #include "MenuCamera.h"
+#include "PairedEmotes.h"
 #include "RisaMenu.h"
 #include "Playback.h"
 #include "Startup.h"
@@ -354,6 +355,7 @@ namespace SkyEmote
             // Skyrim emits CharEvent only while text input is allowed.
             if (next == InputMode::Menu) controls->AllowTextInput(true);
             capture_mode.store(next);
+            if (next != InputMode::None) ClearPairInviteKeys();
             SKSE::log::info("Input capture: {} -> {}, reason={}",
                 static_cast<unsigned>(previous), static_cast<unsigned>(next), reason);
             return true;
@@ -477,15 +479,26 @@ namespace SkyEmote
 
         struct KeyHandling { bool consumed = false; bool binding_press = false; };
 
-        KeyHandling HandleKeyPress(unsigned code, bool& rebound)
+        bool CanRoutePairReply(const KeyContext& context)
         {
-            const auto binding = key_capture.load();
-            const auto command = ChooseInputCommand(code, CurrentBindings(), {
-                capture_mode.load(), binding, text_input.load(), CanOpen(), CanUseGameplayBindings(true), launcher.NativeHotkey()});
+            if (context.binding != KeyCapture::None || context.typing || context.mode == InputMode::Quick) return false;
+            if (context.mode == InputMode::None) return context.gameplay_bindings && !context_cleanup_pending.load();
+            const auto* controls = RE::ControlMap::GetSingleton();
+            // The open menu holds one text reference even when no editor is active.
+            return context.can_open && controls && controls->GetRuntimeData().textEntryCount <= 1 &&
+                CapturedContextPosition() == ContextPosition::Current;
+        }
+
+        KeyHandling HandleKeyPress(unsigned code, bool newly_pressed, bool& rebound)
+        {
+            const KeyContext context{capture_mode.load(), key_capture.load(), text_input.load(), CanOpen(),
+                CanUseGameplayBindings(true), launcher.NativeHotkey()};
+            if (newly_pressed && CanRoutePairReply(context) && RoutePairInviteKey(code)) return {true, true};
+            const auto command = ChooseInputCommand(code, CurrentBindings(), context);
             switch (command) {
             case InputCommand::Bind:
                 rebound = true;
-                BindKey(code, binding);
+                BindKey(code, context.binding);
                 return {true, true};
             case InputCommand::QuickFavorite:
                 if (PlayQuickFavoriteHotkey(code)) ChangeCapture(InputMode::None, "favorite selected");
@@ -533,6 +546,7 @@ namespace SkyEmote
                 action == "Activate" || action == "Left Attack/Block" ||
                 action == "Right Attack/Block" || action == "Shout" || action == "Sneak" ||
                 action == "Auto-Move") {
+                CancelPairing();
                 InterruptPlayback();
             }
         }
@@ -564,6 +578,7 @@ namespace SkyEmote
                 const auto code = button->GetIDCode();
                 const bool keyboard = button->GetDevice() == RE::INPUT_DEVICE::kKeyboard;
                 const bool mouse = button->GetDevice() == RE::INPUT_DEVICE::kMouse;
+                const auto identity = (std::uint64_t(button->GetDevice()) << 32) | code;
                 bool binding_press = false;
                 if (keyboard && button->IsDown()) {
                     static bool first_keyboard = true;
@@ -578,13 +593,12 @@ namespace SkyEmote
                             player && player->IsDead(), ui != nullptr, ui && ui->GameIsPaused(),
                             ui && ui->IsApplicationMenuOpen(), text_input.load(), static_cast<unsigned>(key_capture.load()));
                     }
-                    const auto handled = HandleKeyPress(code, rebound);
+                    const auto handled = HandleKeyPress(code, !owned_buttons.contains(identity), rebound);
                     consume |= handled.consumed;
                     binding_press = handled.binding_press;
                 }
                 // Wheel ticks have no matching release event.
                 if (!mouse || code < 5) {
-                    const auto identity = (std::uint64_t(button->GetDevice()) << 32) | code;
                     consume = ConsumeInputButton(owned_buttons, identity, button->IsPressed(), consume);
                 }
                 if (!consume) HandleGameplayAction(*button);
@@ -630,6 +644,12 @@ namespace SkyEmote
     bool GameplayInputAvailable()
     {
         return capture_mode.load() == InputMode::None && !context_cleanup_pending.load() && CanUseGameplayBindings();
+    }
+
+    bool PairInviteShortcutsAvailable()
+    {
+        return installed && renderer_available.load() && capture_mode.load() == InputMode::None &&
+            !context_cleanup_pending.load() && CanUseGameplayBindings(true);
     }
 
     InputSettings GetInputSettings()
@@ -696,6 +716,19 @@ namespace SkyEmote
         SetFaceOverrideSettings(std::move(settings));
         settings_dirty.store(true);
         SaveInputSettings();
+    }
+
+    void SetMenuPairInvitePopups(bool enabled)
+    {
+        SetPairInvitePopupsEnabled(enabled);
+        settings_dirty.store(true);
+        SaveInputSettings();
+    }
+
+    void SetMenuPairRoundTripMs(int milliseconds)
+    {
+        SetPairRoundTripMs(milliseconds);
+        settings_dirty.store(true);
     }
 
     void CaptureMenuKey(bool active)
@@ -793,12 +826,22 @@ namespace SkyEmote
             const bool saved_preset = WritePrivateProfileStringW(L"Playback", L"FacialExpressionPreset",
                 override->preset.c_str(), settings_file.c_str());
             const auto preset_error = saved_preset ? ERROR_SUCCESS : GetLastError();
+            const bool saved_invites = WritePrivateProfileStringW(L"Display", L"PairInvitePopups",
+                PairInvitePopupsEnabled() ? L"1" : L"0", settings_file.c_str());
+            const auto invite_error = saved_invites ? ERROR_SUCCESS : GetLastError();
+            const auto pair_ping = std::to_wstring(PairRoundTripMs());
+            const bool saved_pair_ping = WritePrivateProfileStringW(L"Playback", L"PairRoundTripMs",
+                pair_ping.c_str(), settings_file.c_str());
+            const auto pair_ping_error = saved_pair_ping ? ERROR_SUCCESS : GetLastError();
             std::string error;
-            if (!saved_key || !saved_stop || !saved_quick || !saved_mouse || !saved_scale || !saved_face || !saved_override || !saved_preset) {
+            if (!saved_key || !saved_stop || !saved_quick || !saved_mouse || !saved_scale || !saved_face || !saved_override ||
+                !saved_preset || !saved_invites || !saved_pair_ping) {
                 error = "Cannot save settings. Changes apply until Skyrim closes.";
                 SKSE::log::error("{} File: {}. MenuKey error={}, StopKey error={}, QuickEmoteKey error={}, MouseSensitivity error={}, "
-                    "UIScalePercent error={}, FacialExpressionIntensity error={}, OverrideFacialExpression error={}, FacialExpressionPreset error={}",
-                    error, settings_file.string(), key_error, stop_error, quick_error, mouse_error, scale_error, face_error, override_error, preset_error);
+                    "UIScalePercent error={}, FacialExpressionIntensity error={}, OverrideFacialExpression error={}, FacialExpressionPreset error={}, "
+                    "PairInvitePopups error={}, PairRoundTripMs error={}",
+                    error, settings_file.string(), key_error, stop_error, quick_error, mouse_error, scale_error, face_error, override_error,
+                    preset_error, invite_error, pair_ping_error);
                 settings_dirty.store(true);
             }
             std::lock_guard lock(input_mutex);
@@ -820,6 +863,11 @@ namespace SkyEmote
             return true;
         }
         settings_file = ini;
+        SetPairInvitePopupsEnabled(GetPrivateProfileIntW(L"Display", L"PairInvitePopups", 1, ini.c_str()) != 0);
+        const auto pair_ping = static_cast<int>(GetPrivateProfileIntW(L"Playback", L"PairRoundTripMs",
+            AutomaticPairRoundTripMs, ini.c_str()));
+        SetPairRoundTripMs(pair_ping >= AutomaticPairRoundTripMs && pair_ping <= MaxPairRoundTripMs ?
+            pair_ping : AutomaticPairRoundTripMs);
         LoadBuiltInExpressionPresets(ini.parent_path());
         LoadCustomExpressionPresets(settings_file.parent_path());
         if (BuiltInExpressionPresets().empty()) SKSE::log::warn("No bundled face presets could be loaded.");
@@ -932,6 +980,7 @@ namespace SkyEmote
     {
         if (renderer_available.exchange(renderer_ready) != renderer_ready) {
             SKSE::log::info("Input renderer availability: {}", renderer_ready);
+            if (!renderer_ready) ClearPairInviteKeys();
         }
         if ((capture_mode.load() == InputMode::None && !context_cleanup_pending.load() && !launcher.Pending()) ||
             update_pending.exchange(true)) {

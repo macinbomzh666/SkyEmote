@@ -6,6 +6,7 @@
 #include "Playback.h"
 #include "Favorites.h"
 #include "PackWarnings.h"
+#include "PairedEmotes.h"
 #include "Input.h"
 #include <SKSE/SKSE.h>
 #include <set>
@@ -454,9 +455,12 @@ namespace SkyEmote
         void DrawCatalogue(const PlaybackStatus& status, bool search_edited)
         {
             if (search_edited) navigation.EditSearch(!search.empty());
+            const bool paired_available = PairedEmotesAvailable();
+            if (!paired_available && navigation.page == "@playerhub") navigation.SelectPage("@favorites");
             if (ImGui::BeginTabBar("Packs", ImGuiTabBarFlags_FittingPolicyScroll)) {
                 DrawBrowseTab("Settings###settings", "@settings", ImGuiTabItemFlags_Leading);
                 DrawBrowseTab("Favorites###favorites", "@favorites");
+                if (paired_available) DrawBrowseTab("PlayerHub###playerhub", "@playerhub");
                 // Vanilla precedes addons, which retain the loader's filename order.
                 std::vector<const Pack*> ordered;
                 for (const auto& pack : GetPacks().packs) {
@@ -472,6 +476,7 @@ namespace SkyEmote
             const bool search_active = navigation.page.empty();
             const bool settings_active = navigation.page == "@settings";
             const bool favorites_active = navigation.page == "@favorites";
+            const bool paired_active = navigation.page == "@playerhub";
             const Pack* selected_pack = nullptr;
             const Category* selected_category = nullptr;
             for (const auto& pack : GetPacks().packs) {
@@ -502,7 +507,7 @@ namespace SkyEmote
             }
             // Only the list scrolls. Tabs stay in the parent window, and each page keeps
             // its own scroll position through the child ID.
-            ImGui::PushID(search_active ? "@search" : settings_active ? "@settings" : selected_pack ? selected_pack->id.c_str() : "@favorites");
+            ImGui::PushID(search_active ? "@search" : navigation.page.c_str());
             ImGui::PushID(selected_category ? selected_category->id.c_str() : "");
             const auto footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0F + 1.0F;
             const auto height = std::max(1.0F, ImGui::GetContentRegionAvail().y - footer);
@@ -512,6 +517,7 @@ namespace SkyEmote
                 else if (GetPacks().packs.empty()) ImGui::TextUnformatted("No valid packs loaded. See SkyEmote.log.");
                 if (search_active) DrawSearch(status);
                 else if (favorites_active) DrawFavorites(status);
+                else if (paired_active) DrawPairedEmotes();
                 else if (selected_pack && selected_category) {
                     const auto groups = CollectMenuGroups(*selected_pack, *selected_category, {}, status, selected_variants);
                     if (groups.empty()) ImGui::TextUnformatted("No emotes in this category.");
@@ -633,6 +639,7 @@ namespace SkyEmote
         static const auto title = std::format("SkyEmote v{}.{}.{}###SkyEmote", version.major(), version.minor(), version.patch());
         bool open = true;
         if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            DrawMenuPairInvite();
             const auto status = GetPlaybackStatus();
             const auto label = "State: " + DisplayState(*status) +
                 (status->transitioning ? " (transitioning)" : "");

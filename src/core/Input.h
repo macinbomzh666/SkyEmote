@@ -36,6 +36,8 @@ namespace SkyEmote
     void SetMenuMouseSensitivity(float value);
     void SetMenuFacePlaybackIntensity(unsigned percent);
     void SetMenuFaceOverrideSettings(FaceOverrideSettings settings);
+    void SetMenuPairInvitePopups(bool enabled);
+    void SetMenuPairRoundTripMs(int milliseconds);
     void CaptureMenuKey(bool active);
     void CaptureStopKey(bool active);
     void ClearStopKey();
@@ -45,14 +47,15 @@ namespace SkyEmote
     bool IsCapturingFavoriteKey();
     bool IsMenuOpen();
     bool GameplayInputAvailable();
+    bool PairInviteShortcutsAvailable();
     void CloseMenu();
     void ResetInputSettings();
     void SaveInputSettings();
 
+    void RegisterWithRisa(const std::filesystem::path& ini);
     bool InstallInput(const std::filesystem::path& ini);
     void SetInputReady(bool ready);
     void QueueInputUpdate(bool renderer_ready);
-    void RegisterWithRisa(const std::filesystem::path& ini);
     void FeedMenuInput();
     void SetMenuTextInput(bool active);
 }

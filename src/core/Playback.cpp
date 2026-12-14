@@ -7,6 +7,7 @@
 #include "FacePlayback.h"
 #include "FacePresets.h"
 #include "Input.h"
+#include "PairedEmotes.h"
 #include "StateSequence.h"
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -78,6 +80,12 @@ namespace SkyEmote
 
         enum class Phase { WaitingForWeapon, Preparing, Sequence, Playing };
 
+        struct StagedPair
+        {
+            RE::NiPoint3 player_origin;
+            Pairing::Part kind;
+        };
+
         struct Playback
         {
             std::string event, name;
@@ -112,6 +120,12 @@ namespace SkyEmote
             FacePlayback face;
             std::vector<PoseClip> direct_clips;
             double clip_elapsed = 0.0;
+            std::optional<Clock::time_point> paired_start;
+            double paired_uplink_seconds = 0.0;
+            bool paired_drawn = false;
+            RE::ActorHandle paired_partner;
+            RE::NiPoint3 paired_partner_origin{};
+            std::optional<StagedPair> staged_pair;
 
             bool Direct() const { return !options.clip.empty(); }
         };
@@ -591,6 +605,48 @@ namespace SkyEmote
             // Sheathing already belong to Skyrim, so neither command nor reset is sent.
         }
 
+        void FinishDirectPlayback(RE::PlayerCharacter& player, double seconds, Clock::time_point now)
+        {
+            using namespace std::chrono_literals;
+            const auto name = playback->name;
+            const bool receiver = playback->staged_pair &&
+                playback->staged_pair->kind == Pairing::Part::FinisherReceiver;
+            const auto partner = receiver ? playback->paired_partner.get() : RE::NiPointer<RE::Actor>{};
+            // Require recent motion from the performer before the receiver leaves pose playback.
+            const bool can_knock_down = partner && playback->clip_elapsed <= seconds + 0.25 &&
+                PairedPartnerHasProgress(*partner, now - 650ms);
+            ForgetPlayback();
+            if (can_knock_down) {
+                auto* process = player.GetActorRuntimeData().currentProcess;
+                if (process && player.GetCharController()) {
+                    // Match Skyrim's normal knockdown and get-up with negligible launch force.
+                    const auto origin = player.GetPosition() + RE::NiPoint3{0.0F, 0.0F, 1.0F};
+                    process->KnockExplosion(&player, origin, std::numeric_limits<float>::min());
+                    PublishCommandResult("Finished " + name + ".");
+                    return;
+                }
+            }
+            PublishCommandResult("Finished " + name + (receiver ? " without knockdown." : "."));
+        }
+
+        bool UpdatePairedPeer(RE::PlayerCharacter& player, Clock::time_point now, double sample)
+        {
+            using namespace std::chrono_literals;
+            auto partner = playback->paired_partner.get();
+            const auto& staged = playback->staged_pair;
+            if (!partner || !partner->Is3DLoaded() || partner->IsDead() || partner->IsInRagdollState() ||
+                partner->GetParentCell() != player.GetParentCell() ||
+                (partner->GetPosition() - playback->paired_partner_origin).SqrLength() > 24.0F * 24.0F ||
+                !UpdatePairedPartnerPose(*partner, sample)) return false;
+            if (!staged) return (partner->GetPosition() - player.GetPosition()).SqrLength() <= 600.0F * 600.0F;
+            // Direct poses move bones while the actor references stay on their stage marks.
+            if ((player.GetPosition() - staged->player_origin).SqrLength() > 12.0F * 12.0F || player.IsInWater() ||
+                player.AsActorState()->IsSneaking() ||
+                player.AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) return false;
+            // Let the remote graph and PlayerHub deliver their first samples before evaluating motion.
+            return now < *playback->paired_start + 1500ms || PairedPartnerHasProgress(*partner, now - 1000ms);
+        }
+
         void TickPlayback()
         {
             if (!playback) {
@@ -625,7 +681,10 @@ namespace SkyEmote
                 playback->clock_paused = paused;
             }
             const bool direct = playback->Direct();
-            if (paused || (direct && GetPoseEditorState() != PoseEditorState::Closed)) return;
+            if (paused || (direct && GetPoseEditorState() != PoseEditorState::Closed)) {
+                if (playback->staged_pair) InterruptPlayback();
+                return;
+            }
             const auto* state = player->AsActorState();
             if (player->IsDead() || player->IsInKillMove() || player->IsInRagdollState() ||
                 (state && state->IsStaggered())) {
@@ -638,13 +697,9 @@ namespace SkyEmote
             // The active graph's Speed can miss first-person movement. Gameplay input
             // also catches held keys, a controller stick and auto-move in either view.
             // Authored walking emotes may move themselves, but user movement still cancels.
-            if (const auto* controls = RE::PlayerControls::GetSingleton(); controls && !free_camera) {
-                const auto& movement = controls->data.moveInputVec;
-                // Ignore small residual stick input. Auto-move is an explicit movement request.
-                if (controls->data.autoMove || movement.x * movement.x + movement.y * movement.y > 0.01F) {
-                    InterruptPlayback();
-                    return;
-                }
+            if (PlayerMovementRequested()) {
+                InterruptPlayback();
+                return;
             }
             float speed = 0.0F;
             player->GetGraphVariableFloat("Speed", speed);
@@ -652,8 +707,10 @@ namespace SkyEmote
             // may move themselves, but actual movement buttons still interrupt through Input.
             // Do not cancel on weapon state here. Native idles can draw a prop/weapon during
             // their own entry. Ready Weapon and attack inputs already interrupt through Input.
+            const bool settling_after_alignment = playback->paired_start &&
+                now - *playback->paired_start < std::chrono::milliseconds{350};
             if (!state || state->IsSwimming() || player->IsOnMount() || player->IsInMidair() ||
-                (!free_camera && !playback->options.allow_movement && speed > 5.0F)) {
+                (!free_camera && !playback->options.allow_movement && !settling_after_alignment && speed > 5.0F)) {
                 InterruptPlayback();
                 return;
             }
@@ -661,7 +718,7 @@ namespace SkyEmote
                 if (player->IsInCombat() || player->GetOccupiedFurniture() ||
                     state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal ||
                     (playback->phase != Phase::WaitingForWeapon &&
-                        state->GetWeaponState() != RE::WEAPON_STATE::kSheathed)) {
+                        !PairedStanceReady(*player, playback->paired_drawn))) {
                     InterruptPlayback();
                     return;
                 }
@@ -669,17 +726,33 @@ namespace SkyEmote
                     const auto& clip = playback->direct_clips[playback->step_index];
                     const bool main = playback->step_index + 1 == playback->steps.size();
                     const bool loop = main && playback->options.mode == PlaybackMode::Loop;
-                    playback->clip_elapsed += delta;
-                    if (!UpdateDirectPose(clip, playback->clip_elapsed, loop)) {
+                    auto sample = playback->clip_elapsed + delta;
+                    if (playback->paired_start) {
+                        playback->paired_uplink_seconds = Pairing::AdjustLead(
+                            playback->paired_uplink_seconds, PairedUplinkSeconds(), delta);
+                        const auto elapsed = std::chrono::duration<double>(now - *playback->paired_start).count();
+                        const auto time = Pairing::PlaybackTime(elapsed, playback->paired_uplink_seconds);
+                        playback->clip_elapsed = time.elapsed;
+                        sample = time.sample;
+                    } else {
+                        playback->clip_elapsed = sample;
+                    }
+                    if (!UpdateDirectPose(clip, sample, loop)) {
                         InterruptPlayback();
                         return;
+                    }
+                    if (playback->paired_partner && !UpdatePairedPeer(*player, now, sample)) {
+                        if (playback->staged_pair) {
+                            InterruptPlayback();
+                            return;
+                        }
+                        StopPairedPartnerPose();
+                        playback->paired_partner = {};
                     }
                     if (playback->phase == Phase::Playing) {
                         const auto duration = playback->options.duration_seconds;
                         if (!loop && playback->clip_elapsed >= (duration > 0.0 ? duration : clip.seconds)) {
-                            const auto name = playback->name;
-                            ForgetPlayback();
-                            PublishCommandResult("Finished " + name + ".");
+                            FinishDirectPlayback(*player, clip.seconds, now);
                         }
                         return;
                     }
@@ -785,6 +858,11 @@ namespace SkyEmote
         return face_preview_active.load();
     }
 
+    bool PlaybackOwnsPose()
+    {
+        return active_id.load() || FacePreviewActive() || deferred_face_active.load();
+    }
+
     void QueueFacePreview(FacePose pose)
     {
         QueueTask([pose = std::move(pose)] {
@@ -814,6 +892,16 @@ namespace SkyEmote
             face_preview_active.store(true);
             QueuePlaybackUpdate();
         });
+    }
+
+    bool PlayerMovementRequested()
+    {
+        const auto* camera = RE::PlayerCamera::GetSingleton();
+        const auto* controls = RE::PlayerControls::GetSingleton();
+        if (!controls || (camera && camera->IsInFreeCameraMode())) return false;
+        // Ignore small residual stick input. Auto-move is an explicit movement request.
+        const auto& movement = controls->data.moveInputVec;
+        return controls->data.autoMove || movement.x * movement.x + movement.y * movement.y > 0.01F;
     }
 
     void QueuePlay(std::string event, std::string name, PlaybackOptions options)
@@ -914,11 +1002,67 @@ namespace SkyEmote
             } else {
                 PublishStatus();
                 if (player->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) {
-                    PublishCommandResult("Waiting for weapon sheathing...");
+                    PublishCommandResult("Preparing emote...");
                 }
                 PrepareAfterSheathing(player);
             }
         });
+    }
+
+    bool PairedStanceReady(RE::PlayerCharacter& player, bool draw)
+    {
+        const auto wanted = draw ? RE::WEAPON_STATE::kDrawn : RE::WEAPON_STATE::kSheathed;
+        const auto* state = player.AsActorState();
+        return state && state->GetWeaponState() == wanted;
+    }
+
+    bool StartPairedPlayback(std::string name, PlaybackOptions options, PoseClip clip, Clock::time_point start,
+        double uplink_seconds, RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip, Pairing::Part kind, bool draw)
+    {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!ready.load() || playback || !CannotStart(player).empty() || !CannotPlayDirect(*player).empty() ||
+            !PairedStanceReady(*player, draw)) return false;
+        const bool staged = kind != Pairing::Part::Emote;
+        const bool loop = options.mode == PlaybackMode::Loop;
+        if (staged && (loop || !partner_clip || !partner.Is3DLoaded() || partner.IsDead() ||
+            partner.GetParentCell() != player->GetParentCell())) return false;
+        const auto request = ++request_id;
+        ClearMovementRecovery();
+        StopFacePreview(player);
+        playback.emplace(Playback{{}, std::move(name), std::move(options),
+            session_id.load(), request, RE::NiPointer<RE::NiAVObject>(player->Get3D(false))});
+        playback->steps.push_back({playback->options.clip, 0.0, {}});
+        playback->direct_clips.push_back(std::move(clip));
+        playback->phase = Phase::Sequence;
+        active_id.store(request);
+        TryStep(player);
+        if (!playback) return false;
+        const auto time = Pairing::PlaybackTime(std::chrono::duration<double>(Clock::now() - start).count(), uplink_seconds);
+        if (!UpdateDirectPose(playback->direct_clips.front(), time.sample, loop)) {
+            ForgetPlayback();
+            PublishCommandResult("The player's skeleton could not start the paired clip.", true);
+            return false;
+        }
+        playback->clip_elapsed = time.elapsed;
+        playback->paired_start = start;
+        playback->paired_drawn = draw;
+        playback->paired_uplink_seconds = uplink_seconds;
+        if (partner_clip) {
+            if (auto handle = partner.GetHandle(); handle &&
+                StartPairedPartnerPose(partner, std::move(partner_clip), start, loop, staged)) {
+                playback->paired_partner = handle;
+                playback->paired_partner_origin = partner.GetPosition();
+                if (staged) playback->staged_pair.emplace(StagedPair{player->GetPosition(), kind});
+                UpdatePairedPartnerPose(partner, time.sample);
+            } else if (staged) {
+                ForgetPlayback();
+                PublishCommandResult("The partner's skeleton could not start the paired clip.", true);
+                return false;
+            } else {
+                SKSE::log::info("Paired partner pose unavailable for the peer skeleton.");
+            }
+        }
+        return true;
     }
 
     void QueueStop()
@@ -931,6 +1075,7 @@ namespace SkyEmote
                 return;
             }
             auto* player = RE::PlayerCharacter::GetSingleton();
+            CancelPairing();
             StopFacePreview(player);
             // Stop may only reset playback owned by this save and player model.
             if (!OwnsGraph(player)) {

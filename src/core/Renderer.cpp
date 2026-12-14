@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Renderer.h"
+#include "PairedEmotes.h"
 #include "Menu.h"
 #include "MenuStyle.h"
 #include "Input.h"
@@ -183,7 +184,8 @@ namespace SkyEmote
             ImGui_ImplDX11_NewFrame();
             FeedMenuInput();
             ImGui::NewFrame();
-            DrawMenu();
+            if (IsMenuOpen()) DrawMenu();
+            else DrawPairInvite();
             SetMenuTextInput(ImGui::GetIO().WantTextInput);
             ImGui::Render();
             RestorePipeline restore;
@@ -198,6 +200,7 @@ namespace SkyEmote
             if (first) SKSE::log::info("Renderer-end callback reached");
             first = false;
             QueuePlaybackUpdate();
+            QueuePairingUpdate();
             if (IsMenuOpen()) QueuePackWarningsUpdate();
             RestoreContext restore;
             const auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
@@ -225,7 +228,7 @@ namespace SkyEmote
             const bool drawable = gui && target;
             bool frame_ok = drawable;
             static bool menu_drawn = false;
-            if (drawable && IsMenuOpen()) {
+            if (drawable && (IsMenuOpen() || PairInvitePopupVisible())) {
                 ImGui::SetCurrentContext(gui);
                 const bool drawn = DrawFrame(target);
                 frame_ok = drawn;
