@@ -5,9 +5,71 @@
 Risa’s All In One Menu can open and close SkyEmote through its V5 interface.
 Risa manages the main menu shortcut while the entry is included. Exclude
 SkyEmote to use your own menu key again. Your configuration, Quick Emote,
-Stop and favorite bindings are unchanged. The menu key
+Stop, favorite bindings and invitation replies are unchanged. The menu key
 also works when Risa is absent or registration fails. While Risa manages
 SkyEmote, Settings shows the configured Risa launcher key.
+
+## PlayerHub paired emotes
+
+PlayerHub is optional for solo emotes. With PlayerHub installed, SkyEmote
+opens a pose window for accepted animations, including schema v1 and v2
+packs such as GSPoses, and releases it when the animation ends or stops.
+If PlayerHub is absent or cannot open a window, playback continues locally.
+
+Both players need updated SkyEmote builds for paired invitations. The signal
+uses PlayerHub’s skeleton stream. Helmets can stay on, and the signal leaves
+the actor’s facial expression alone. **Show paired invitation popups** is on
+by default in the **PlayerHub** tab. Press **Y** or **N** during gameplay,
+or use the reply buttons at the top of any SkyEmote tab. If you kept an
+older INI with `PairInvitePopups=0`, turn the option on to use Y/N.
+
+SkyEmote, KombatMode, Synchrony and any other mod using the shared invitation
+queue show one invitation at a time. The visible invitation gets its own reply
+keys. You can also use SkyEmote's reply buttons when its invitation reaches the
+front. Received SkyEmote invitations expire after about 25 seconds, including
+time spent waiting in the queue.
+
+All paired emotes use a shared start time and PlayerHub round-trip latency
+to keep the two roles in sync. SkyEmote also redraws matching poses on the nearby PlayerHub actor. Use automatic time on both PCs. In the
+PlayerHub tab, leave ping on automatic for supported PlayerHub builds or
+enter the round-trip time from PlayerHub. Zero disables latency compensation.
+Paired clips use their authored tracks and starting offsets. Hand contact
+can vary with character height.
+
+## Vanilla paired actions
+
+Choose a nearby player and select Feed or one of the four finishers in
+the **PlayerHub** tab. Pick the inviter’s part and send the invite. The other
+player sees the activity and their part, then chooses **Yes** or **No**.
+Stand on level ground and hold position after accepting. Move or use
+**Stop animation** to interrupt the action.
+
+The available actions are Feed, Unarmed Finisher, One-Handed Finisher,
+Two-Handed Overhead Crush and Dual-Blade Combo. The overhead
+crush starts with both players standing and follows the chop with a kick.
+The combo uses a vanilla sequence of cuts with both hands. An armed performer can use any equipped weapon.
+The performer draws it after both players agree. With empty hands, the
+same clip plays without a weapon. Unarmed Finisher plays with empty hands.
+Once a finisher completes with matching motion
+from the performer, the receiver briefly falls and gets up through
+Skyrim’s normal recovery. The actions leave health and vampire progression alone.
+
+These actions use pose tracks generated from each player’s own copy of
+`Skyrim - Animations.bsa`. On Linux, use Python 3 with NumPy, liblz4, and a local
+PyNifly HKX decoder that provides `anim_skyrim.py`.
+
+```bash
+python3 tools/prepare_vanilla_pairs.py \
+  --archive "$SKYRIM_DATA/Skyrim - Animations.bsa" \
+  --decoder "$PYNIFLY_HKX" \
+  --output "$LOCAL_VANILLA_PAIRS"
+```
+
+Use an output directory outside the source checkout. Stage its `SKSE` directory
+at the root of a local mod on each PC, then start Skyrim. Each action appears when
+both of its tracks load. Keep the generated tracks local.
+
+## Configuration
 
 Edit `Data/SKSE/Plugins/SkyEmote.ini` before starting Skyrim:
 
@@ -99,11 +161,11 @@ its current face.
 Drag the sensitivity slider to apply it immediately. Click the menu key button, then
 press a replacement keyboard key. During rebinding, Escape restores `[` and
 keeps the menu open. Switching tabs or closing the menu cancels rebinding.
-The Stop animation and Quick Emote key buttons display `...` until bound.
+The Stop animation and Quick Emote buttons display `...` when unbound.
 Click a button and press a key, or press Escape to unbind. Right-click also
 unbinds. Assigning another global binding's key is rejected while capture stays
 active. Restoring `[` for Open menu clears any conflicting optional binding.
-Reset input settings restores `[`, unbound Stop/Quick Emote and sensitivity
+Reset input settings restores `[` for the menu, unbound Stop/Quick Emote and sensitivity
 `1.0`. It preserves the INI-only timeout.
 
 Changes save automatically to the INI when a slider edit ends, a key is rebound,
@@ -130,10 +192,8 @@ ours, cursor-context cleanup waits until it leaves. Opening SkyEmote or arming
 Quick Emote waits for that cleanup. An overlay that leaves the context stack and
 text-entry count unchanged cannot be detected by these checks.
 
-Selecting an emote ends the previous animation and waits for weapons to finish
-sheathing before starting. An in-progress draw finishes first, then sheathing is
-requested once. The wait is asynchronous and cancels with an error if the weapon
-transition does not finish within four seconds. Stop cancels a pending selection
+Selecting a solo emote ends the previous animation. It starts when the
+player’s hands are ready. The transition takes up to four seconds. Stop cancels a pending selection
 without forcing Skyrim out of its weapon transition. Closing the menu
 keeps the animation playing. Moving, jumping, attacking, drawing weapons or
 activating something cancels it. Being in combat alone does not block emotes.
