@@ -60,7 +60,8 @@
         "SkyEmoteMenuSelectionTests",
         "SkyEmoteInputPolicyTests",
         "SkyEmoteFacePresetsTests",
-        "SkyEmotePoseClipTests"
+        "SkyEmotePoseClipTests",
+        "SkyEmotePairSignalTests"
       ]
     }
   ],

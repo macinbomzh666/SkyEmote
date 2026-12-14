@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: MIT
+#include "PairSignal.h"
+#include "PoseMarker.h"
+
+#include <algorithm>
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <vector>
+
+namespace
+{
+    using namespace SkyEmote::Pairing;
+    using namespace std::chrono_literals;
+
+    void Check(bool condition, const char* description)
+    {
+        if (condition) return;
+        std::cerr << description << '\n';
+        std::exit(1);
+    }
+
+    using Marker = SkyEmote::PoseMarker;
+
+    // Replay the same 20 Hz checkpoints, interpolated COM and 200 ms weight ramp as PlayerHub.
+    bool RecoverShortBurst(std::chrono::milliseconds sender_phase, int omitted,
+        std::chrono::milliseconds frame, std::chrono::milliseconds render_phase, float natural)
+    {
+        struct Checkpoint
+        {
+            std::chrono::milliseconds at;
+            float x;
+        };
+        std::vector<Checkpoint> samples;
+        int index = 0;
+        for (auto at = sender_phase; at < PairBurstTime + 200ms; at += 50ms, ++index) {
+            if (index == omitted) continue;
+            const bool reference = at < PairCalibrationTime;
+            const bool pulse = reference ? at / 50ms % 2 != 0 : (at - PairCalibrationTime) / 50ms % 2 == 0;
+            const auto x = at < PairBurstTime ? Marker::Encode(natural, reference, pulse) : natural;
+            samples.push_back({at, std::round(x * 16.0F) / 16.0F});
+        }
+        std::size_t replay = 0;
+        float influence = 0.0F;
+        bool acquired = false;
+        Marker::Receiver receiver;
+        for (auto now = render_phase; now < PairBurstTime; now += frame) {
+            if (now < samples.front().at) continue;
+            while (replay + 1 < samples.size() && samples[replay + 1].at <= now) ++replay;
+            const auto& from = samples[replay];
+            const auto& to = samples[replay + 1];
+            influence = std::min(1.0F, influence + frame.count() / 200.0F);
+            const auto blend = static_cast<float>((now - from.at).count()) / (to.at - from.at).count();
+            const auto x = std::lerp(natural, std::lerp(from.x, to.x, blend), influence);
+            const auto time = Clock::time_point{now};
+            const auto phase = receiver.Observe(Marker::Read(x), time);
+            if (phase == Marker::Phase::Reference) {
+                if (influence < .999F || from.at >= PairCalibrationTime ||
+                    (to.at >= PairCalibrationTime && blend > .01F)) return false;
+                receiver.Captured(time + 2s);
+                acquired = true;
+            } else if (acquired && phase == Marker::Phase::Data && from.at >= PairCalibrationTime &&
+                to.at < PairBurstTime) return true;
+        }
+        return false;
+    }
+
+    void CheckTiming()
+    {
+        for (int ping : {0, 100, 127, 400}) {
+            const auto lead = ping * .0005;
+            Check(PlaybackTime(-.65, lead).sample == 0., "Preroll rests on frame zero");
+            Check(PlaybackTime(0., lead).sample == lead, "The first pose covers half of RTT");
+            const auto last = PlaybackTime(2.49, lead);
+            Check(last.elapsed < 2.5 && last.sample == last.elapsed + lead, "Latency cannot finish a clip early");
+            Check(AdjustLead(lead, .4, .5) <= lead + .01 && AdjustLead(lead, 0., .5) >= lead - .01,
+                "A ping spike changes playback smoothly");
+        }
+    }
+
+    void CheckPairedMessages()
+    {
+        constexpr std::uint32_t invite = 0x01234567;
+        constexpr std::uint32_t accept = 0xF19A3824;
+        const PairMessage messages[]{
+            {PairKind::Invite, Clip::Flamenco, invite, PairRecipientTag("Dancer", invite), 0, true},
+            {PairKind::Accept, Clip::HighFive, invite, accept, 0},
+            {PairKind::Start, Clip::FistBump, invite, accept, 0x005A},
+            {PairKind::Receipt, Clip::DoTheTwist, invite, accept, 0xFFFD, true},
+            {PairKind::Accept, Clip::HeartDote, invite, 0, 0, true},
+            {PairKind::Accept, Clip::Salsa, invite, 0, static_cast<std::uint16_t>(PairDecline::Unavailable), true},
+            {PairKind::Accept, Clip::Waltz, invite, 0, static_cast<std::uint16_t>(PairDecline::InviterMoved), false},
+            {PairKind::Accept, Clip::Tango, invite, 0, static_cast<std::uint16_t>(PairDecline::MissingClip), true},
+            {PairKind::Start, Clip::TogetherNow, invite, accept, 0x1234},
+            {PairKind::Receipt, Clip::Samba, invite, accept, 0xFFFE, true},
+            {PairKind::Invite, Clip::Feed, invite, PairRecipientTag("Dancer", invite), 0, true},
+            {PairKind::Start, Clip::UnarmedFinisher, invite, accept, 0x1234}};
+        for (const auto& message : messages) {
+            const auto pose = EncodePairMessage(message);
+            Check(DecodePairMessage(pose) == message, "Paired message codec round trips");
+            auto unreadable = pose;
+            unreadable.rotations[0] = Unreadable;
+            unreadable.rotations[37] = Unreadable;
+            Check(DecodePairMessage(unreadable) == message, "A paired message recovers erasures across both copies");
+            unreadable.rotations[34] = Unreadable;
+            Check(!DecodePairMessage(unreadable), "The same missing byte in both copies rejects the message");
+            auto wrong = pose;
+            wrong.translation ^= 1U;
+            Check(!DecodePairMessage(wrong), "A conflicting COM checksum rejects the paired message");
+            wrong.translation = Unreadable;
+            Check(DecodePairMessage(wrong) == message, "The packet CRC covers a missing COM checksum");
+        }
+        Check(static_cast<unsigned>(Clip::Feed) == 11 && static_cast<unsigned>(Clip::UnarmedFinisher) == 12,
+            "Vanilla actions have stable paired IDs");
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Start, static_cast<Clip>(16), invite, accept, 0x1234})),
+            "An unassigned paired ID is rejected");
+        // Both sides agree on the receiver even when the inviter swaps roles.
+        for (const bool swap : {false, true}) {
+            auto message = DecodePairMessage(EncodePairMessage(
+                {PairKind::Invite, Clip::UnarmedFinisher, invite, PairRecipientTag("Dancer", invite), 0, swap}));
+            Check(message && (message->LocalPart(true) == Part::FinisherReceiver) == swap &&
+                    (message->LocalPart(false) == Part::FinisherReceiver) != swap,
+                "Only the receiver of the unarmed finisher falls");
+            const PairMessage feed{PairKind::Invite, Clip::Feed, invite, PairRecipientTag("Dancer", invite), 0, swap};
+            Check(feed.LocalPart(true) == Part::VanillaAction && feed.LocalPart(false) == Part::VanillaAction, "Neither Feed role falls");
+        }
+        // All four finishers fit in the original four-bit selector.
+        for (const auto& candidate : candidates) {
+            for (const bool alternate : {false, true}) {
+                if (alternate && !candidate.other) continue;
+                const PairMessage offer{PairKind::Invite, candidate.code, invite, accept, 0, alternate};
+                Check(DecodePairMessage(EncodePairMessage(offer)) == offer, "Every role survives the wire");
+                if (IsFinisher(candidate.code)) {
+                    Check(offer.LocalPart(alternate) == Part::FinisherReceiver, "Only the receiver falls");
+                    Check(ReadyEquippedWeapon(offer.LocalPart(!alternate), true) == (candidate.code != Clip::UnarmedFinisher),
+                        "Only armed performers ready their equipped weapon");
+                    Check(!ReadyEquippedWeapon(offer.LocalPart(!alternate), false),
+                        "An armed finisher also works with empty hands");
+                    Check(!ReadyEquippedWeapon(offer.LocalPart(alternate), true),
+                        "The receiver does not draw a weapon");
+                }
+            }
+        }
+        Check(Invitation("Mira", candidates[8], true) == "Join Mira for Tango as Follower?" &&
+              Invitation("Mira", candidates[9], true) == "Join Mira for Waltz as Leader?" &&
+              Invitation("Mira", candidates[1], false) == "Join Mira for High Five?" &&
+              Invitation("Mira", candidates[15], true) == "Join Mira for Dual-Blade Combo as Receiver?",
+              "Use one question with the local role");
+        auto damaged = EncodePairMessage(messages[1]);
+        const auto different = EncodePairMessage({PairKind::Accept, Clip::HighFive, invite ^ 1U, accept, 0});
+        for (const auto bone : {8, 9, 42, 43}) damaged.rotations[bone] = different.rotations[bone];
+        Check(!DecodePairMessage(damaged), "Parity-valid corruption still fails the packet checksum");
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Invite, Clip::Flamenco, invite, 0, 0})),
+            "An invitation needs a recipient tag");
+        PairMessage salsa{PairKind::Invite, Clip::Salsa, invite, PairRecipientTag("Dancer", invite), 0, true};
+        Check(DecodePairMessage(EncodePairMessage(salsa)) == salsa, "Salsa preserves the selected role");
+        salsa.start_tick = 0x6764;
+        Check(!DecodePairMessage(EncodePairMessage(salsa)), "Invitations reserve the start tick for synchronization");
+        Check(PairRecipientTag("Dancer", invite) == PairRecipientTag("dancer", invite) &&
+            PairRecipientTag("OtherDancer", invite) != PairRecipientTag("Dancer", invite) &&
+            PairRecipientTag("Dancer", invite + 1) != PairRecipientTag("Dancer", invite),
+            "Invitations are addressed to the selected PlayerHub name and tied to the nonce");
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Start, Clip::Flamenco, invite, 0, 90, true})) &&
+            !DecodePairMessage(EncodePairMessage({PairKind::Accept, Clip::FistBump, invite, accept, 0, true})),
+            "Starts need consent and single-part clips reject role overrides");
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Accept, Clip::Salsa, invite, accept, 2})) &&
+            !DecodePairMessage(EncodePairMessage({PairKind::Accept, Clip::Salsa, invite, 0, 99})),
+            "Decline reasons are validated and cannot be sent with consent");
+        constexpr auto first = 655353ms;
+        constexpr auto second = first + 421ms;
+        const auto tick = PairStartTick(first + 4s);
+        Check(PairStartDelay(tick, first) == 3997ms &&
+            PairStartDelay(tick, second) == 3576ms &&
+            !PairStartDelay(tick, first - 4s) && !PairStartDelay(tick, first + 4s),
+            "shared UTC deadline across tick rollover and different receive times");
+        const auto later = PairStartTick(first + 6500ms);
+        const auto commit = PairCommitTick(later);
+        Check(PairStartDelay(later, first) == 6497ms && !PairStartDelay(commit, first) && PairCommitTick(commit) == later,
+            "Repeated proposals and final confirmations have distinct wire timestamps");
+        for (auto source_phase = 0ms; source_phase < 50ms; source_phase += 1ms) {
+            for (const auto frame : {16ms, 33ms, 50ms}) {
+                for (auto render_phase = 0ms; render_phase < frame; render_phase += 1ms) {
+                    for (int omitted = -1; omitted < PairBurstTime / 50ms; ++omitted) {
+                        for (auto x : {0.0F, -1.01F, 1.68F}) {
+                            Check(RecoverShortBurst(source_phase, omitted, frame, render_phase, x),
+                                "A full reference and payload survive any one missed checkpoint");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    void CheckTranslation()
+    {
+        const auto origin = CalibrateLoadTranslation({0.03F, -1.24F});
+        Check(origin && *origin == LoadTranslation{0.0F, -1.25F}, "Calibration finds the COM wire grid");
+        for (std::uint8_t word = 0; word < NeutralTranslation; ++word) {
+            const auto sample = EncodeLoadTranslation(*origin, word);
+            Check(DecodeLoadTranslation(*origin, sample) == word, "All eight translation words round trip");
+            Check(std::abs(sample[0] - (*origin)[0]) <= LoadTranslationStep &&
+                std::abs(sample[1] - (*origin)[1]) <= LoadTranslationStep,
+                "Both translation axes stay within one wire step");
+        }
+        Check(EncodeLoadTranslation(*origin, NeutralTranslation) == *origin &&
+            DecodeLoadTranslation(*origin, *origin) == Unreadable, "The center is reserved for calibration");
+        Check(DecodeLoadTranslation(*origin, {(*origin)[0] + LoadTranslationStep / 2, (*origin)[1]}) == Unreadable,
+            "A half-step interpolation is erased");
+        Check(!CalibrateLoadTranslation({2048.0F, 0.0F}), "Calibration needs room for one step in both directions");
+    }
+
+    void CheckMarkers()
+    {
+        Check(!Marker::CanMark(NAN) && Marker::Read(INFINITY) == Marker::Phase::Idle &&
+            Marker::Read(-INFINITY) == Marker::Phase::Idle, "Invalid transforms never signal a phase");
+        for (int i = -8192; i <= 8192; ++i) {
+            const auto before = static_cast<float>(i) / 257.0F;
+            for (const bool reference : {false, true}) {
+                const auto first = Marker::Encode(before, reference, false);
+                const auto next = Marker::Encode(before, reference, true);
+                Check(std::abs(first - before) <= .625F && std::abs(next - before) <= .625F,
+                    "Markers stay within ten quantization steps of the starting pose");
+                Check(next - first == .0625F, "Each pulse moves one PlayerHub translation step");
+                for (int substep = 0; substep <= 10; ++substep) {
+                    const auto x = std::lerp(first, next, substep * .1F);
+                    Check(Marker::Read(x) == (reference ? Marker::Phase::Reference : Marker::Phase::Data),
+                        "Interpolating between pulses keeps the phase");
+                }
+            }
+        }
+    }
+}
+
+int main()
+{
+    CheckMarkers();
+    CheckTranslation();
+    CheckTiming();
+    CheckPairedMessages();
+    Check(!PlaysAlternatePart(false, true) && PlaysAlternatePart(false, false) &&
+        PlaysAlternatePart(true, true) && !PlaysAlternatePart(true, false),
+        "The inviter plays the selected part and the invitee plays its counterpart");
+    const auto motion = Clock::time_point{10s};
+    Check(!MayShowPartnerPose(false, true, {}, motion), "A matching still frame cannot activate the partner override");
+    Check(MayShowPartnerPose(true, false, motion, motion + 400ms), "Short network stalls keep the existing override");
+    Check(!MayShowPartnerPose(true, true, motion, motion + 900ms), "A matching frozen frame cannot keep the override alive");
+    Check(MayShowPartnerPose(false, true, motion + 1s, motion + 1s), "New matching motion can recover");
+    std::cout << "Pair probe signal checks passed\n";
+}
