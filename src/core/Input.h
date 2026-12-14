@@ -24,6 +24,8 @@ namespace SkyEmote
         unsigned quick_emote_key;
         bool capturing_quick_emote_key;
         double quick_emote_timeout;
+        unsigned gesture_wheel_key;
+        bool capturing_gesture_wheel_key;
     };
 
     InputSettings GetInputSettings();
@@ -43,9 +45,14 @@ namespace SkyEmote
     void ClearStopKey();
     void CaptureQuickEmoteKey(bool active);
     void ClearQuickEmoteKey();
+    void CaptureGestureWheelKey(bool active);
+    void ClearGestureWheelKey();
     void CaptureFavoriteKey(bool active);
     bool IsCapturingFavoriteKey();
     bool IsMenuOpen();
+    bool IsGestureWheelOpen();
+    struct GestureWheelView;
+    GestureWheelView ReadGestureWheel();
     bool GameplayInputAvailable();
     bool PairInviteShortcutsAvailable();
     void CloseMenu();

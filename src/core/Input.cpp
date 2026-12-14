@@ -60,6 +60,8 @@ namespace SkyEmote
         // Zero leaves the optional global Stop shortcut unbound.
         std::atomic<unsigned> stop_key{0};
         std::atomic<unsigned> quick_key{0};
+        // Read existing shortcuts before assigning the wheel's default on upgrade.
+        std::atomic<unsigned> wheel_key{0};
         // Published for render-thread update scheduling. The start time is game-thread only.
         std::atomic<InputMode> capture_mode{InputMode::None};
         std::chrono::steady_clock::time_point quick_started{};
@@ -96,6 +98,8 @@ namespace SkyEmote
         // Copy input into this queue. Only the render thread touches ImGui's context.
         std::mutex input_mutex;
         std::vector<Event> pending;
+        // The game thread resolves the release against the same page the renderer sees.
+        GestureWheelView wheel;
         bool reset_input = true;
         // Protected by input_mutex so the footer can read game-thread save failures.
         std::string settings_error;
@@ -315,8 +319,9 @@ namespace SkyEmote
             if (next == previous) return true;
             auto* controls = RE::ControlMap::GetSingleton();
             if (next != InputMode::None && (!controls || context_cleanup_pending.load())) return false;
-            if (next == InputMode::Menu && !CanOpen()) return false;
-            if (next == InputMode::Quick && (previous != InputMode::None || !CanUseGameplayBindings(true))) return false;
+            if ((next == InputMode::Menu || next == InputMode::Wheel) && !CanOpen()) return false;
+            if ((next == InputMode::Quick || next == InputMode::Wheel) &&
+                (previous != InputMode::None || !CanUseGameplayBindings(true))) return false;
 
             // This is the only writer of capture mode. All engine acquisition and
             // release runs here on the game thread, including render-originated closes.
@@ -334,6 +339,7 @@ namespace SkyEmote
                 std::lock_guard lock(input_mutex);
                 pending.clear();
                 reset_input = true;
+                wheel = next == InputMode::Wheel ? BeginGestureWheel() : GestureWheelView{};
             }
 
             // A foreign context can defer release of our old cursor reference.
@@ -363,6 +369,7 @@ namespace SkyEmote
 
         void UpdateInput()
         {
+            if (launcher.Pending() && IsGestureWheelOpen()) ChangeCapture(InputMode::None, "Risa");
             const auto request = launcher.Pending() ? launcher.Take(CanOpen() && capture_mode.load() != InputMode::Quick) :
                 PlayerMods::RisaMenu::Request::None;
             if (request == PlayerMods::RisaMenu::Request::Open && capture_mode.load() == InputMode::None)
@@ -377,7 +384,7 @@ namespace SkyEmote
             const auto* controls = RE::ControlMap::GetSingleton();
             const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - quick_started).count();
             const auto exit = CheckCapture(mode, {focused, CanUseHotkeys(), renderer_available.load(),
-                mode == InputMode::Quick ? CapturedContextPosition() : ContextPosition::Current,
+                mode == InputMode::Menu ? ContextPosition::Current : CapturedContextPosition(),
                 controls && controls->GetRuntimeData().textEntryCount > 0, elapsed >= quick_timeout_seconds});
             switch (exit) {
             case CaptureExit::None: HoldMenuCamera(); break;
@@ -455,7 +462,7 @@ namespace SkyEmote
 
         InputBindings CurrentBindings()
         {
-            return {menu_key.load(), stop_key.load(), quick_key.load()};
+            return {menu_key.load(), stop_key.load(), quick_key.load(), wheel_key.load()};
         }
 
         void BindKey(unsigned code, KeyCapture target)
@@ -472,6 +479,7 @@ namespace SkyEmote
             menu_key.store(change->keys.menu);
             stop_key.store(change->keys.stop);
             quick_key.store(change->keys.quick);
+            wheel_key.store(change->keys.wheel);
             key_capture.store(KeyCapture::None);
             settings_dirty.store(true);
             SaveInputSettings();
@@ -481,7 +489,8 @@ namespace SkyEmote
 
         bool CanRoutePairReply(const KeyContext& context)
         {
-            if (context.binding != KeyCapture::None || context.typing || context.mode == InputMode::Quick) return false;
+            if (context.binding != KeyCapture::None || context.typing ||
+                context.mode == InputMode::Quick || context.mode == InputMode::Wheel) return false;
             if (context.mode == InputMode::None) return context.gameplay_bindings && !context_cleanup_pending.load();
             const auto* controls = RE::ControlMap::GetSingleton();
             // The open menu holds one text reference even when no editor is active.
@@ -511,6 +520,10 @@ namespace SkyEmote
                 return {true, false};
             case InputCommand::BeginQuick: {
                 const auto started = ChangeCapture(InputMode::Quick, "Quick Emote hotkey");
+                return {started, started};
+            }
+            case InputCommand::BeginWheel: {
+                const bool started = newly_pressed && ChangeCapture(InputMode::Wheel, "gesture wheel key");
                 return {started, started};
             }
             case InputCommand::Stop:
@@ -580,7 +593,13 @@ namespace SkyEmote
                 const bool mouse = button->GetDevice() == RE::INPUT_DEVICE::kMouse;
                 const auto identity = (std::uint64_t(button->GetDevice()) << 32) | code;
                 bool binding_press = false;
-                if (keyboard && button->IsDown()) {
+                if (IsGestureWheelOpen()) {
+                    std::lock_guard lock(input_mutex);
+                    if (keyboard) wheel.cursor.Key(code, button->IsPressed(), wheel_key.load());
+                    if (mouse && (code == 8 || code == 9) && button->IsPressed()) {
+                        wheel.cursor.Scroll(wheel.slots->size(), code == 9);
+                    }
+                } else if (keyboard && button->IsDown()) {
                     static bool first_keyboard = true;
                     if (first_keyboard) SKSE::log::info("Input hook received a keyboard press");
                     first_keyboard = false;
@@ -605,6 +624,13 @@ namespace SkyEmote
                 if (!binding_press) QueueMenuButton(*button);
             } else if (event.GetEventType() == RE::INPUT_EVENT_TYPE::kDeviceConnect) {
                 return false;
+            } else if (IsGestureWheelOpen()) {
+                if (const auto* motion = event.AsMouseMoveEvent()) {
+                    // Raw counts give the same physical travel at any framebuffer size.
+                    const auto scale = mouse_sensitivity.load() / 180.0F;
+                    std::lock_guard lock(input_mutex);
+                    wheel.cursor.Move(motion->mouseInputX * scale, motion->mouseInputY * scale);
+                }
             } else if (IsMenuOpen()) {
                 if (auto* motion = event.AsMouseMoveEvent()) {
                     const auto position = MoveMenuCursor(motion);
@@ -630,7 +656,19 @@ namespace SkyEmote
                 bool rebound = false;
                 DispatchFilteredInput(events,
                     [&](RE::InputEvent& event) { return ConsumeEvent(event, rebound); },
-                    [&](RE::InputEvent* const* filtered) { previous(source, filtered); });
+                    [&](RE::InputEvent* const* filtered) {
+                        // Keyboard release can precede the final mouse sample in one
+                        // dispatch. Keep both movement and zoom captured through it.
+                        if (IsGestureWheelOpen() && wheel.cursor.exit != GestureWheel::Exit::None) {
+                            UpdateInput();
+                            if (IsGestureWheelOpen()) {
+                                const auto final_view = wheel;
+                                ChangeCapture(InputMode::None, "gesture wheel closed");
+                                if (final_view.cursor.exit == GestureWheel::Exit::Release) PlayWheelFavorite(final_view);
+                            }
+                        }
+                        previous(source, filtered);
+                    });
             }
             static inline REL::Relocation<decltype(Thunk)> previous;
         };
@@ -639,6 +677,17 @@ namespace SkyEmote
     bool IsMenuOpen()
     {
         return capture_mode.load() == InputMode::Menu;
+    }
+
+    bool IsGestureWheelOpen()
+    {
+        return capture_mode.load() == InputMode::Wheel;
+    }
+
+    GestureWheelView ReadGestureWheel()
+    {
+        const std::lock_guard lock(input_mutex);
+        return wheel;
     }
 
     bool GameplayInputAvailable()
@@ -669,7 +718,9 @@ namespace SkyEmote
             .binding_conflict = binding_conflict.load(),
             .quick_emote_key = quick_key.load(),
             .capturing_quick_emote_key = binding == KeyCapture::Quick,
-            .quick_emote_timeout = quick_timeout_seconds};
+            .quick_emote_timeout = quick_timeout_seconds,
+            .gesture_wheel_key = wheel_key.load(),
+            .capturing_gesture_wheel_key = binding == KeyCapture::Wheel};
     }
 
     std::string LauncherKey() { return launcher.LauncherKey(); }
@@ -751,6 +802,16 @@ namespace SkyEmote
         ClearKey(quick_key);
     }
 
+    void CaptureGestureWheelKey(bool active)
+    {
+        CaptureKey(KeyCapture::Wheel, active);
+    }
+
+    void ClearGestureWheelKey()
+    {
+        ClearKey(wheel_key);
+    }
+
     void ClearStopKey()
     {
         ClearKey(stop_key);
@@ -785,6 +846,7 @@ namespace SkyEmote
         menu_key.store(26);
         stop_key.store(0);
         quick_key.store(0);
+        wheel_key.store(27);
         binding_conflict.store(false);
         mouse_sensitivity.store(1.0F);
         settings_dirty.store(true);
@@ -804,12 +866,15 @@ namespace SkyEmote
             const auto sensitivity = std::to_wstring(mouse_sensitivity.load());
             const auto stop = std::to_wstring(stop_key.load());
             const auto quick = std::to_wstring(quick_key.load());
+            const auto gesture = std::to_wstring(wheel_key.load());
             const bool saved_key = WritePrivateProfileStringW(L"Input", L"MenuKey", key.c_str(), settings_file.c_str());
             const auto key_error = saved_key ? ERROR_SUCCESS : GetLastError();
             const bool saved_stop = WritePrivateProfileStringW(L"Input", L"StopKey", stop.c_str(), settings_file.c_str());
             const auto stop_error = saved_stop ? ERROR_SUCCESS : GetLastError();
             const bool saved_quick = WritePrivateProfileStringW(L"Input", L"QuickEmoteKey", quick.c_str(), settings_file.c_str());
             const auto quick_error = saved_quick ? ERROR_SUCCESS : GetLastError();
+            const bool saved_wheel = WritePrivateProfileStringW(L"Input", L"GestureWheelKey", gesture.c_str(), settings_file.c_str());
+            const auto wheel_error = saved_wheel ? ERROR_SUCCESS : GetLastError();
             const bool saved_mouse = WritePrivateProfileStringW(L"Input", L"MouseSensitivity", sensitivity.c_str(), settings_file.c_str());
             const auto mouse_error = saved_mouse ? ERROR_SUCCESS : GetLastError();
             const auto scale = std::to_wstring(MenuScalePercent());
@@ -834,13 +899,13 @@ namespace SkyEmote
                 pair_ping.c_str(), settings_file.c_str());
             const auto pair_ping_error = saved_pair_ping ? ERROR_SUCCESS : GetLastError();
             std::string error;
-            if (!saved_key || !saved_stop || !saved_quick || !saved_mouse || !saved_scale || !saved_face || !saved_override ||
+            if (!saved_key || !saved_stop || !saved_quick || !saved_wheel || !saved_mouse || !saved_scale || !saved_face || !saved_override ||
                 !saved_preset || !saved_invites || !saved_pair_ping) {
                 error = "Cannot save settings. Changes apply until Skyrim closes.";
-                SKSE::log::error("{} File: {}. MenuKey error={}, StopKey error={}, QuickEmoteKey error={}, MouseSensitivity error={}, "
+                SKSE::log::error("{} File: {}. MenuKey error={}, StopKey error={}, QuickEmoteKey error={}, GestureWheelKey error={}, MouseSensitivity error={}, "
                     "UIScalePercent error={}, FacialExpressionIntensity error={}, OverrideFacialExpression error={}, FacialExpressionPreset error={}, "
                     "PairInvitePopups error={}, PairRoundTripMs error={}",
-                    error, settings_file.string(), key_error, stop_error, quick_error, mouse_error, scale_error, face_error, override_error,
+                    error, settings_file.string(), key_error, stop_error, quick_error, wheel_error, mouse_error, scale_error, face_error, override_error,
                     preset_error, invite_error, pair_ping_error);
                 settings_dirty.store(true);
             }
@@ -911,6 +976,9 @@ namespace SkyEmote
         const auto quick = ReadInputKey(L"QuickEmoteKey", L"0");
         if (quick && ValidInputBinding(*quick, KeyCapture::Quick, CurrentBindings())) quick_key.store(*quick);
         else SKSE::log::warn("Invalid or conflicting QuickEmoteKey. Leaving Quick Emote unbound.");
+        const auto gesture = ReadInputKey(L"GestureWheelKey", L"27");
+        if (gesture && ValidInputBinding(*gesture, KeyCapture::Wheel, CurrentBindings())) wheel_key.store(*gesture);
+        else SKSE::log::warn("Invalid or conflicting GestureWheelKey. Leaving the gesture wheel unbound.");
         const auto timeout = ReadSettingNumber<double>(L"Input", L"QuickEmoteTimeoutSeconds", L"5", std::wcstod);
         if (timeout && std::isfinite(*timeout) && *timeout > 0.0) quick_timeout_seconds = *timeout;
         else SKSE::log::warn("Invalid QuickEmoteTimeoutSeconds. Using 5 seconds.");
@@ -946,8 +1014,8 @@ namespace SkyEmote
         SKSE::GetTrampoline().write_call<5>(site.address(), InputDispatchHook::Thunk);
         installed = true;
         SKSE::log::info("Input dispatch hook installed: previous={:#x}", InputDispatchHook::previous.address());
-        SKSE::log::info("Menu input installed. MenuKey={}, StopKey={}, QuickEmoteKey={}, QuickEmoteTimeoutSeconds={}, MouseSensitivity={}",
-            menu_key.load(), stop_key.load(), quick_key.load(), quick_timeout_seconds, mouse_sensitivity.load());
+        SKSE::log::info("Menu input installed. MenuKey={}, StopKey={}, QuickEmoteKey={}, GestureWheelKey={}, QuickEmoteTimeoutSeconds={}, MouseSensitivity={}",
+            menu_key.load(), stop_key.load(), quick_key.load(), wheel_key.load(), quick_timeout_seconds, mouse_sensitivity.load());
         return true;
     }
 
@@ -1016,7 +1084,7 @@ namespace SkyEmote
         // before invoking them so input collection and error reads cannot deadlock.
         static ImVec2 cursor{};
         static std::array<bool, 256> keys{};
-        io.MouseDrawCursor = true;
+        io.MouseDrawCursor = IsMenuOpen();
         if (reset || io.MousePos.x < 0.0F) {
             io.ClearEventsQueue();
             io.ClearInputKeys();

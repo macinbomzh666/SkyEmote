@@ -75,6 +75,64 @@ namespace
         Check(head->next == &events[1], "Nested dispatch left the engine list filtered");
     }
 
+    void CheckGestureWheel()
+    {
+        using namespace SkyEmote;
+        const InputBindings keys{26, 30, 31, 27};
+        KeyContext context{InputMode::None, KeyCapture::None, false, true, true, false};
+        Check(ChooseInputCommand(27, keys, context) == InputCommand::BeginWheel, "Risa disabled the wheel");
+        context.can_open = false;
+        Check(ChooseInputCommand(27, keys, context) == InputCommand::None, "Invisible wheel captured controls");
+        context.mode = InputMode::Quick;
+        Check(ChooseInputCommand(27, keys, context) == InputCommand::QuickFavorite, "Wheel shadowed Quick");
+        context.mode = InputMode::Wheel;
+        Check(ChooseInputCommand(30, keys, context) == InputCommand::None, "Stop interrupted the wheel");
+        Check(!ValidInputBinding(27, KeyCapture::Menu, keys) &&
+            !ValidInputBinding(27, KeyCapture::Stop, keys) &&
+            !ValidInputBinding(31, KeyCapture::Wheel, keys), "Wheel shortcut conflict accepted");
+        const auto unbound = RebindInputKey(1, KeyCapture::Wheel, keys);
+        Check(unbound && !unbound->keys.wheel && unbound->keys.quick == 31, "Wheel unbinding changed Quick");
+
+        // Preserve direction on a page change, including blanks on a partial page.
+        GestureWheel wheel;
+        Check(!wheel.Selection(8) && wheel.Pages(0) == 0 && wheel.Pages(8) == 1 && wheel.Pages(17) == 3,
+            "Wheel started selected or counted an extra page");
+        wheel.Move(0.01F, -0.02F);
+        Check(!wheel.Selection(8), "Jitter selected a favorite");
+        wheel.Move(10, 0);
+        Check(wheel.Selection(9) == 2, "Right did not select the third favorite");
+        wheel.Scroll(9, true);
+        Check(!wheel.Selection(9), "Unused slice played another favorite");
+        wheel.Move(-wheel.x, -1 - wheel.y);
+        Check(wheel.Selection(9) == 8, "First favorite on page two was lost");
+        wheel.Scroll(9, true);
+        Check(wheel.Selection(9) == 0, "Scroll did not wrap forward");
+        wheel.Scroll(9, false);
+        Check(wheel.Selection(9) == 8, "Scroll did not wrap backward");
+        wheel.Move(0, 1);
+        Check(!wheel.Selection(9), "Returning to center did not cancel");
+        wheel.Move(-1, -1);
+        Check(wheel.Selection(16) == 15 && !wheel.Selection(0), "Upper left or empty wheel selected incorrectly");
+        wheel.Key(27, true, 27);
+        wheel.Key(30, false, 27);
+        Check(wheel.exit == GestureWheel::Exit::None, "A hold or unrelated release triggered playback");
+        wheel.Key(27, false, 27);
+        Check(wheel.exit == GestureWheel::Exit::Release && wheel.Selection(16) == 15, "Key release lost the selection");
+        wheel.Key(1, true, 27);
+        wheel.Key(27, false, 27);
+        Check(wheel.exit == GestureWheel::Exit::Cancel && !wheel.Selection(16), "Escape lost to release");
+
+        // The wheel lasts for the hold and yields to external input ownership.
+        CaptureConditions state{true, true, true, ContextPosition::Current, false, true};
+        Check(CheckCapture(InputMode::Wheel, state) == CaptureExit::None, "Quick timeout closed the wheel");
+        state.context = ContextPosition::Covered;
+        Check(CheckCapture(InputMode::Wheel, state) == CaptureExit::InputTaken, "Foreign menu kept wheel open");
+        state.renderer = false;
+        Check(CheckCapture(InputMode::Wheel, state) == CaptureExit::RendererUnavailable, "Invisible wheel stayed active");
+        state.focused = false;
+        Check(CheckCapture(InputMode::Wheel, state) == CaptureExit::FocusLost, "Focus loss retained the wheel");
+    }
+
     void CheckButtonOwnership()
     {
         using namespace SkyEmote;
@@ -247,6 +305,7 @@ int main()
             CheckCapture(InputMode::Quick, state) == CaptureExit::FocusLost, "Focus loss retained capture");
         Check(CheckCapture(InputMode::None, state) == CaptureExit::None, "Inactive capture requested another cleanup");
         CheckDispatch();
+        CheckGestureWheel();
         CheckButtonOwnership();
         std::cout << "Input policy and dispatch checks passed\n";
     } catch (const std::exception& error) {

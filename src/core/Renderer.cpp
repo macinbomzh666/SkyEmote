@@ -2,6 +2,7 @@
 #include "Renderer.h"
 #include "PairedEmotes.h"
 #include "Menu.h"
+#include "GestureWheel.h"
 #include "MenuStyle.h"
 #include "Input.h"
 #include "Playback.h"
@@ -185,6 +186,7 @@ namespace SkyEmote
             FeedMenuInput();
             ImGui::NewFrame();
             if (IsMenuOpen()) DrawMenu();
+            else if (IsGestureWheelOpen()) DrawGestureWheel(ReadGestureWheel());
             else DrawPairInvite();
             SetMenuTextInput(ImGui::GetIO().WantTextInput);
             ImGui::Render();
@@ -228,7 +230,7 @@ namespace SkyEmote
             const bool drawable = gui && target;
             bool frame_ok = drawable;
             static bool menu_drawn = false;
-            if (drawable && (IsMenuOpen() || PairInvitePopupVisible())) {
+            if (drawable && (IsMenuOpen() || IsGestureWheelOpen() || PairInvitePopupVisible())) {
                 ImGui::SetCurrentContext(gui);
                 const bool drawn = DrawFrame(target);
                 frame_ok = drawn;

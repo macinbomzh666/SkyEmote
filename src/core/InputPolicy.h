@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <cstdint>
@@ -9,15 +10,33 @@
 
 namespace SkyEmote
 {
-    enum class InputMode { None, Menu, Quick };
-    enum class KeyCapture { None, Menu, Stop, Quick, Favorite };
-    enum class InputCommand { None, Bind, QuickFavorite, EndQuick, ToggleMenu, BeginQuick, Stop, CloseMenu };
+    enum class InputMode { None, Menu, Quick, Wheel };
+    enum class KeyCapture { None, Menu, Stop, Quick, Favorite, Wheel };
+    enum class InputCommand { None, Bind, QuickFavorite, EndQuick, ToggleMenu, BeginQuick, BeginWheel, Stop, CloseMenu };
 
     struct InputBindings
     {
         unsigned menu = 26;
         unsigned stop = 0;
         unsigned quick = 0;
+        unsigned wheel = 0;
+    };
+
+    // Mouse coordinates are relative to the wheel radius, with positive Y down.
+    struct GestureWheel
+    {
+        static constexpr std::size_t sectors = 8;
+        static constexpr float dead_zone = 0.31F;
+        enum class Exit { None, Release, Cancel };
+        float x{}, y{};
+        std::size_t page{};
+        Exit exit{};
+
+        static std::size_t Pages(std::size_t count);
+        void Move(float dx, float dy);
+        void Scroll(std::size_t count, bool next);
+        void Key(unsigned code, bool pressed, unsigned activation);
+        std::optional<std::size_t> Selection(std::size_t count) const;
     };
 
     struct KeyContext

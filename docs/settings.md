@@ -79,6 +79,7 @@ MenuKey=26
 StopKey=0
 QuickEmoteKey=0
 QuickEmoteTimeoutSeconds=5
+GestureWheelKey=27
 MouseSensitivity=1.0
 
 [Display]
@@ -96,16 +97,20 @@ Zero, Escape (`1`) and other invalid values use `26`.
 Restart Skyrim after editing the file manually.
 
 `StopKey` uses the same scan codes. Its default `0` is unbound. A bound key runs
-Stop animation during gameplay or free camera, while the menu and Quick Emote
+Stop animation during gameplay or free camera, while the menu, gesture wheel and Quick Emote
 are inactive. Inside the menu, use the Stop animation button. Typing,
 pause/loading screens, other menu input contexts and loss of focus suppress the
-shortcut. Open menu, Stop and Quick Emote must use distinct keys.
+shortcut. Open menu, Stop, Quick Emote and the gesture wheel must use distinct keys.
 Invalid/conflicting INI values leave optional bindings unbound.
 
 `QuickEmoteKey` uses the same scan codes and defaults to `0` (unbound).
 `QuickEmoteTimeoutSeconds` sets how long Quick Emote waits for a favorite.
 It defaults to five seconds and is configured only in the INI. Missing,
 nonfinite or nonpositive durations use that default.
+
+`GestureWheelKey` defaults to `27` (the **]** key). Use `0` to disable it.
+Existing menu, Stop and Quick Emote bindings take priority on startup.
+The wheel uses raw mouse movement scaled by `MouseSensitivity`.
 
 `MouseSensitivity=1.0` uses Skyrim's native menu-cursor handler. Cursor positions
 are converted from the game's cursor dimensions to the render buffer dimensions,
@@ -161,11 +166,11 @@ its current face.
 Drag the sensitivity slider to apply it immediately. Click the menu key button, then
 press a replacement keyboard key. During rebinding, Escape restores `[` and
 keeps the menu open. Switching tabs or closing the menu cancels rebinding.
-The Stop animation and Quick Emote buttons display `...` when unbound.
+The Stop animation, Quick Emote and gesture wheel buttons display `...` when unbound.
 Click a button and press a key, or press Escape to unbind. Right-click also
 unbinds. Assigning another global binding's key is rejected while capture stays
 active. Restoring `[` for Open menu clears any conflicting optional binding.
-Reset input settings restores `[` for the menu, unbound Stop/Quick Emote and sensitivity
+Reset input settings restores `[` for the menu, `]` for the wheel, unbound Stop/Quick Emote and sensitivity
 `1.0`. It preserves the INI-only timeout.
 
 Changes save automatically to the INI when a slider edit ends, a key is rebound,
@@ -178,6 +183,13 @@ While editing search, the configured key types normally. Use Escape to close.
 Open it during gameplay with a living, loaded player. It closes when loading,
 opening another application menu, losing focus, dying or losing the renderer.
 The menu consumes gameplay input while open and uses a software cursor.
+
+Hold **]** to open the gesture wheel. Move the mouse toward a favorite and
+release the key to play it. Scroll down or up to cycle through pages of eight.
+Favorites keep their saved order and variant. Unavailable entries stay dimmed.
+Release in the center or on an empty or unavailable slot, or press Escape,
+to cancel. Losing focus, opening another menu or losing the renderer also
+cancels selection. Add favorites with **+** in SkyEmote.
 
 Quick Emote enables favorite shortcuts without opening the menu or showing a
 cursor. Press its activation key, then a favorite key. Player and camera

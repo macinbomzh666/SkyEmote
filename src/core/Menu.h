@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "InputPolicy.h"
 #include <filesystem>
+#include <memory>
+#include <vector>
 
 namespace SkyEmote
 {
@@ -10,4 +13,14 @@ namespace SkyEmote
     bool HandleFavoriteHotkey(unsigned scan_code);
     // Uses an immutable snapshot of bindings, without accessing ImGui or mutable favorites.
     bool PlayQuickFavoriteHotkey(unsigned scan_code);
+
+    struct EmoteLocation;
+    struct GestureWheelView
+    {
+        GestureWheel cursor;
+        std::shared_ptr<const std::vector<EmoteLocation>> slots;
+    };
+
+    GestureWheelView BeginGestureWheel();
+    void PlayWheelFavorite(const GestureWheelView& view);
 }

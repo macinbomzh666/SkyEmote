@@ -32,15 +32,23 @@ namespace SkyEmote
         // thread without racing favorite edits or touching ImGui's private context.
         using Hotkeys = std::map<unsigned, std::optional<Emote>>;
         std::atomic<std::shared_ptr<const Hotkeys>> quick_hotkeys{std::make_shared<const Hotkeys>()};
+        using WheelSlots = std::vector<EmoteLocation>;
+        std::atomic<std::shared_ptr<const WheelSlots>> wheel_slots{std::make_shared<const WheelSlots>()};
 
         void IndexFavorites()
         {
             if (!favorites.Error().empty()) SKSE::log::error("Favorites: {}", favorites.Error());
             favorite_keys.clear();
+            // The catalogue lives for the session. Retain its exact variants and
+            // leave unavailable entries in place so other favorites don't shift.
+            auto slots = std::make_shared<WheelSlots>();
+            slots->reserve(favorites.Items().size());
             for (const auto& key : favorites.Items()) {
                 const auto found = FindEmote(GetPacks(), key);
+                slots->push_back(found);
                 favorite_keys.insert(found ? EmoteKey{found.pack->id, found.emote->id} : key);
             }
+            wheel_slots.store(std::move(slots));
             quick_hotkeys.store(std::make_shared<const Hotkeys>(favorites.ResolveHotkeys(GetPacks())));
         }
 
@@ -100,9 +108,8 @@ namespace SkyEmote
             return clicked;
         }
 
-        void ActivateEmote(const Emote& emote)
+        void QueueEmote(const Emote& emote)
         {
-            hotkey_notice.clear();
             if (emote.action == EmoteAction::Stop) QueueStop();
             else QueuePlay(emote.event, emote.name, emote.playback);
         }
@@ -192,7 +199,10 @@ namespace SkyEmote
             const auto picker_width = favorite && saved_key ? FavoriteHotkeyWidth(*saved_key) : ImGui::GetFrameHeight();
             const auto button_width = ImGui::GetContentRegionAvail().x - picker_width - ImGui::GetStyle().ItemSpacing.x;
             const auto label = favorite || show_source ? chosen->name + " (" + pack.name + " -> " + category.name + ")" : variant_label(*chosen);
-            if (PlayButton(label, button_width)) ActivateEmote(*chosen);
+            if (PlayButton(label, button_width)) {
+                hotkey_notice.clear();
+                QueueEmote(*chosen);
+            }
             DrawEmoteTooltip(*chosen, label);
             ImGui::SameLine();
             if (family.size() > 1) {
@@ -208,7 +218,8 @@ namespace SkyEmote
                         if (PlayButton(variant_name, std::min(width, max_width))) {
                             selected_variants[family_key] = item->id;
                             search_dirty = true;
-                            ActivateEmote(*item);
+                            hotkey_notice.clear();
+                            QueueEmote(*item);
                             ImGui::CloseCurrentPopup();
                         }
                         DrawEmoteTooltip(*item, variant_name);
@@ -419,7 +430,7 @@ namespace SkyEmote
             ImGui::TextUnformatted("Stop animation key");
             ImGui::TextWrapped(settings.capturing_stop_key ? "Press a keyboard key. Escape clears the binding." :
                 "Click then press Escape, or right-click, to unbind.");
-            ImGui::TextDisabled("Only works outside the menu and Quick Emote.");
+            ImGui::TextDisabled("Only works outside the menu, Quick Emote and gesture wheel.");
             ImGui::Spacing();
             const auto quick = settings.capturing_quick_emote_key ? std::string("Press a key...") :
                 settings.quick_emote_key ? MenuKeyLabel(settings.quick_emote_key) : "...";
@@ -429,6 +440,15 @@ namespace SkyEmote
             ImGui::TextUnformatted("Quick Emote key");
             ImGui::TextWrapped("Use favorite hotkeys without opening the menu. Controls stay blocked until you select a favorite, press Escape, or %g seconds pass.", settings.quick_emote_timeout);
             if (settings.capturing_quick_emote_key) ImGui::TextWrapped("Press a keyboard key. Escape clears the binding.");
+            ImGui::Spacing();
+            const auto wheel = settings.capturing_gesture_wheel_key ? std::string("Press a key...") :
+                settings.gesture_wheel_key ? MenuKeyLabel(settings.gesture_wheel_key) : "...";
+            if (ImGui::Button((wheel + "###gesture-wheel-key").c_str())) CaptureGestureWheelKey(!settings.capturing_gesture_wheel_key);
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) ClearGestureWheelKey();
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Gesture wheel key");
+            ImGui::TextWrapped(settings.capturing_gesture_wheel_key ? "Press a keyboard key. Escape clears the binding." :
+                "Hold to show favorites. Move the mouse to select, scroll to change pages and release to play. Center or Escape cancels.");
             if (settings.binding_conflict) ImGui::TextWrapped("That key is already used by another global binding. Choose another.");
             ImGui::Spacing();
             if (ImGui::Button("Reset input settings")) ResetInputSettings();
@@ -486,6 +506,7 @@ namespace SkyEmote
                 CaptureMenuKey(false);
                 CaptureStopKey(false);
                 CaptureQuickEmoteKey(false);
+                CaptureGestureWheelKey(false);
             }
             if (!favorites_active) {
                 CaptureFavoriteKey(false);
@@ -588,10 +609,23 @@ namespace SkyEmote
         } else {
             const auto& emote = *found->second;
             SKSE::log::info("Quick Emote favorite selected: scan={} event={}", scan_code, emote.event);
-            if (emote.action == EmoteAction::Stop) QueueStop();
-            else QueuePlay(emote.event, emote.name, emote.playback);
+            QueueEmote(emote);
         }
         return true;
+    }
+
+    GestureWheelView BeginGestureWheel()
+    {
+        return {{}, wheel_slots.load()};
+    }
+
+    void PlayWheelFavorite(const GestureWheelView& view)
+    {
+        const auto selection = view.cursor.Selection(view.slots->size());
+        if (selection) {
+            const auto& slot = (*view.slots)[*selection];
+            if (slot) QueueEmote(*slot.emote);
+        }
     }
 
     bool HandleFavoriteHotkey(unsigned scan_code)
@@ -612,7 +646,8 @@ namespace SkyEmote
             return true;
         }
         // Typing and rebinding take priority over favorite shortcuts.
-        if (ImGui::GetIO().WantTextInput || settings.capturing_key || settings.capturing_stop_key || settings.capturing_quick_emote_key) return false;
+        if (ImGui::GetIO().WantTextInput || settings.capturing_key || settings.capturing_stop_key ||
+            settings.capturing_quick_emote_key || settings.capturing_gesture_wheel_key) return false;
         const auto key = favorites.FindHotkey(scan_code);
         if (!key) return false;
         const auto found = FindEmote(GetPacks(), *key);
@@ -621,7 +656,7 @@ namespace SkyEmote
             return true;
         }
         hotkey_notice.clear();
-        ActivateEmote(*found.emote);
+        QueueEmote(*found.emote);
         CloseMenu();
         return true;
     }
