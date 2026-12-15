@@ -44,6 +44,8 @@
 
 namespace SkyEmote
 {
+    std::mutex playback_state_mutex;
+
     namespace
     {
         using Clock = std::chrono::steady_clock;
@@ -130,7 +132,7 @@ namespace SkyEmote
             bool Direct() const { return !options.clip.empty(); }
         };
 
-        // Only main-thread tasks and the input callback may change playback state.
+        // Input, queued tasks and session changes serialize access to this state.
         std::optional<Playback> playback;
         PlaybackWindow<PlayerHubAPI::IVPlayerHub1> playback_window;
         struct MovementRecovery
@@ -326,7 +328,7 @@ namespace SkyEmote
             return {};
         }
 
-        // Run menu requests on SKSE's main thread so the render thread never accesses actors.
+        // Run menu requests through SKSE so the render thread never accesses actors.
         // The session check prevents a request from running after another character/save loads.
         template <class Action>
         void QueueTask(Action action)
@@ -342,6 +344,7 @@ namespace SkyEmote
                 return;
             }
             tasks->AddTask([queued_session_id, action = std::move(action)] {
+                const std::scoped_lock lock(playback_state_mutex);
                 if (queued_session_id == session_id.load() && ready.load()) {
                     action();
                 } else {
@@ -1140,6 +1143,7 @@ namespace SkyEmote
             return;
         }
         tasks->AddTask([] {
+            const std::scoped_lock lock(playback_state_mutex);
             TickDeferredFace();
             TickFacePreview();
             TickMovementRecovery();

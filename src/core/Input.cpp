@@ -559,6 +559,7 @@ namespace SkyEmote
                 action == "Activate" || action == "Left Attack/Block" ||
                 action == "Right Attack/Block" || action == "Shout" || action == "Sneak" ||
                 action == "Auto-Move") {
+                const std::scoped_lock lock(playback_state_mutex);
                 CancelPairing();
                 InterruptPlayback();
             }

@@ -911,6 +911,7 @@ namespace SkyEmote
             const auto* tasks = SKSE::GetTaskInterface();
             if (!tasks) return false;
             tasks->AddTask([session = generation.load(), command] {
+                const std::scoped_lock lock(playback_state_mutex);
                 if (ready.load() && generation.load() == session) command();
             });
             return true;
@@ -984,6 +985,7 @@ namespace SkyEmote
             return;
         }
         tasks->AddTask([session = generation.load()] {
+            const std::scoped_lock lock(playback_state_mutex);
             if (ready.load() && session == generation.load()) {
                 Tick();
                 RefreshInvitation();

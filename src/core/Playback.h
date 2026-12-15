@@ -6,12 +6,19 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace RE { class Actor; class PlayerCharacter; }
 
 namespace SkyEmote
 {
+    // Input dispatch and SKSE tasks can run on different game jobs. Hold this
+    // lock across playback and pairing operations, including teardown on load.
+    // Calls between those operations reuse the caller's lock.
+    // Animation workers use DirectPose's separate lock and never take this one.
+    extern std::mutex playback_state_mutex;
+
     struct PoseClip;
     struct CommandResult
     {
@@ -42,7 +49,8 @@ namespace SkyEmote
     bool FacePreviewActive();
     bool PlaybackOwnsPose();
     bool PlayerMovementRequested();
-    // Input calls this on the main thread before Skyrim processes movement/jump/attack.
+    // The caller holds playback_state_mutex. Input stops playback before
+    // Skyrim processes the movement, jump or attack.
     void InterruptPlayback();
     void QueuePlaybackUpdate();
     // Called from SKSE's game-thread pre-load message while the old model is live.
