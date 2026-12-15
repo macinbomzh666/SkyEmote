@@ -153,6 +153,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "name"],
+      "dependentRequired": { "loop_clip": ["clip", "entry_seconds"] },
       "oneOf": [
         { "required": ["event", "mode"], "not": { "required": ["action"] },
           "properties": { "setup": { "items": { "$ref": "#/$defs/step" } } } },
@@ -167,6 +168,7 @@
         "name": { "$ref": "#/$defs/name" },
         "description": { "$ref": "#/$defs/name" },
         "clip": { "$ref": "#/$defs/clip_id" },
+        "loop_clip": { "$ref": "#/$defs/clip_id" },
         "event": {
           "type": "string",
           "minLength": 1,

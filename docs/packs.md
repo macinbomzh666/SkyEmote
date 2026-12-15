@@ -48,6 +48,10 @@ A direct clip applies bone-local animation to the player's third-person model.
 It supports in-place one-shots, loops and timed setup steps. A one-shot ends
 at the clip's duration by default. `duration_seconds` overrides that stop time.
 A setup clip runs once and holds its last sample if its step lasts longer.
+To use separate entry and loop clips, set `clip` to the entry and
+`loop_clip` to the held state's idle. The entry runs once and holds its
+last sample until `entry_seconds` elapses, then the idle loops. Use the
+entry clip's duration for `entry_seconds` to play it through.
 Direct clips leave actor locomotion, native root control, and bone scale to
 Skyrim. Use graph-driven entries for animations that depend on props, Havok
 annotations, or engine-driven movement.

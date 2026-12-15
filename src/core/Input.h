@@ -53,7 +53,6 @@ namespace SkyEmote
     bool IsGestureWheelOpen();
     struct GestureWheelView;
     GestureWheelView ReadGestureWheel();
-    bool GameplayInputAvailable();
     bool PairInviteShortcutsAvailable();
     void CloseMenu();
     void ResetInputSettings();

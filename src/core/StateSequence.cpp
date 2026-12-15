@@ -54,7 +54,9 @@ namespace SkyEmote
                 return plan;
             }
             for (std::size_t i = 0; i < options.setup.size(); ++i) {
-                if (options.setup[i].event == running.step.event && options.setup[i].state_after == running.step.state_after) {
+                // A direct transition can reach the same pose as a quickstart clip.
+                if (options.setup[i].state_after == running.step.state_after &&
+                    (options.setup[i].event == running.step.event || !options.clip.empty())) {
                     skip = i + 1;
                     plan.reuse = plan.preserve_first = true;
                     break;

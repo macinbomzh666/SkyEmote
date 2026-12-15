@@ -691,11 +691,6 @@ namespace SkyEmote
         return wheel;
     }
 
-    bool GameplayInputAvailable()
-    {
-        return capture_mode.load() == InputMode::None && !context_cleanup_pending.load() && CanUseGameplayBindings();
-    }
-
     bool PairInviteShortcutsAvailable()
     {
         return installed && renderer_available.load() && capture_mode.load() == InputMode::None &&

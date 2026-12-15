@@ -214,11 +214,15 @@ The state row identifies a held pose and whether it is transitioning. Related
 buttons reuse that state. You can select Turn one page, Raise a glass or Float
 idle directly from standing and their setup will run first. Repeatedly selecting
 Read book, Hold drink or an already achieved Rise does not restart its entry.
-The Nocturnal (buggy) section remains available, but cancelling these native
-animations can leave movement locked. Floating-specific workarounds have been
-removed. Its actions use the same state/setup and Stop behavior as other emotes.
-Reading and drinking retain their tested state handling. Addon state labels in
-the menu resolve to emote names while internal state IDs remain unchanged.
+Stand proud and Nocturnal play as direct poses on the third-person model.
+Use Stand proud's variant picker to choose Hands on hips or Arms crossed.
+Nocturnal's Rise ends in a floating idle. You can switch idles or look to
+either side while raised. Go under puts the model below ground until you
+Rise again. The character's position stays in place.
+Stop and gameplay interruptions release the current pose, including during
+the rise or descent. These poses need the locally generated Vanilla pose clips.
+Addon state labels in the menu resolve to emote names while internal state IDs
+remain unchanged.
 
 ## Search
 

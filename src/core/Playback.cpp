@@ -6,7 +6,6 @@
 #include "PoseClip.h"
 #include "FacePlayback.h"
 #include "FacePresets.h"
-#include "Input.h"
 #include "PairedEmotes.h"
 #include "StateSequence.h"
 
@@ -26,8 +25,6 @@
 #include <RE/A/AIProcess.h>
 #include <RE/B/BSAnimationGraphEvent.h>
 #include <RE/B/BSAnimationGraphManager.h>
-#include <RE/C/ConcreteFormFactory.h>
-#include <RE/C/ControlMap.h>
 // Typed TESForm lookups need FormTraits for the As<T> template definition.
 #include <RE/F/FormTraits.h>
 #include <RE/N/NiAVObject.h>
@@ -35,7 +32,6 @@
 #include <RE/P/PlayerCamera.h>
 #include <RE/M/Main.h>
 #include <RE/P/PlayerControls.h>
-#include <RE/S/Script.h>
 #include <RE/T/TESDataHandler.h>
 #include <RE/T/TESForm.h>
 #include <RE/T/TESIdleForm.h>
@@ -61,7 +57,6 @@ namespace SkyEmote
         std::atomic<unsigned> face_playback_intensity{DefaultFacePlaybackIntensity};
         std::atomic<bool> face_preview_active{false};
         std::atomic<bool> deferred_face_active{false};
-        std::atomic<bool> movement_recovery_pending{false};
         // Latest immutable message/error snapshot. The render thread can read it while tasks replace it.
         std::atomic<std::shared_ptr<const CommandResult>> billboard{
             std::make_shared<const CommandResult>()};
@@ -121,6 +116,7 @@ namespace SkyEmote
             Clock::time_point started{};
             FacePlayback face;
             std::vector<PoseClip> direct_clips;
+            std::optional<PoseClip> direct_loop;
             double clip_elapsed = 0.0;
             std::optional<Clock::time_point> paired_start;
             double paired_uplink_seconds = 0.0;
@@ -135,14 +131,6 @@ namespace SkyEmote
         // Input, queued tasks and session changes serialize access to this state.
         std::optional<Playback> playback;
         PlaybackWindow<PlayerHubAPI::IVPlayerHub1> playback_window;
-        struct MovementRecovery
-        {
-            std::uint64_t session;
-            RE::NiPointer<RE::NiAVObject> root;
-            Clock::time_point deadline;
-        };
-        std::optional<MovementRecovery> movement_recovery;
-
         struct FacePreview
         {
             FacePlayback face;
@@ -205,10 +193,12 @@ namespace SkyEmote
                 playback ? playback->options.state_scope : ""));
         }
 
-        void ForgetPlayback(bool publish_status = true, bool keep_window = false)
+        void ForgetPlayback(bool publish_status = true, bool reuse_pose = false)
         {
-            if (playback && playback->Direct()) StopDirectPose();
-            if (!keep_window) playback_window.Close();
+            if (!reuse_pose) {
+                if (playback && playback->Direct()) StopDirectPose();
+                playback_window.Close();
+            }
             if (playback && playback->face.Active() && playback->session == session_id.load()) {
                 ReleaseFace(playback->face, RE::PlayerCharacter::GetSingleton());
             }
@@ -247,58 +237,6 @@ namespace SkyEmote
         {
             return playback && ready.load() && playback->session == session_id.load() && player &&
                 player->Is3DLoaded() && playback->root.get() == player->Get3D(false);
-        }
-
-        void QueueStandProudRecovery()
-        {
-            if (playback->started == Clock::time_point{} || playback->event != "IdleWallSoldierEnterInstant") return;
-            movement_recovery.emplace(MovementRecovery{playback->session, playback->root,
-                Clock::now() + std::chrono::seconds(4)});
-            movement_recovery_pending.store(true);
-        }
-
-        void ClearMovementRecovery()
-        {
-            movement_recovery.reset();
-            movement_recovery_pending.store(false);
-        }
-
-        void TickMovementRecovery()
-        {
-            if (!movement_recovery) return;
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!ready.load() || movement_recovery->session != session_id.load() || !player ||
-                !player->Is3DLoaded() || movement_recovery->root.get() != player->Get3D(false) ||
-                player->IsDead() || player->IsInKillMove() || player->IsInRagdollState()) {
-                ClearMovementRecovery();
-                return;
-            }
-            const auto* state = player->AsActorState();
-            const bool standing = state && state->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal;
-            const auto* main = RE::Main::GetSingleton();
-            const bool gameplay = GameplayInputAvailable() && !(main && main->GetRuntimeData().freezeTime);
-            if (Clock::now() >= movement_recovery->deadline) {
-                SKSE::log::info("Stand proud recovery expired: normalSitSleep={} gameplayInput={}", standing, gameplay);
-                ClearMovementRecovery();
-                return;
-            }
-            if (!standing || !gameplay || state->IsStaggered()) return;
-
-            // The furniture state and menu input capture must end before enabling movement.
-            ClearMovementRecovery();
-            const auto* controls = RE::ControlMap::GetSingleton();
-            if (!controls) return;
-            auto* factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
-            const std::unique_ptr<RE::Script> script(factory ? factory->Create() : nullptr);
-            if (!script) {
-                SKSE::log::warn("Stand proud recovery: could not create a console script");
-                return;
-            }
-            const bool before = controls->IsMovementControlsEnabled();
-            script->SetCommand("epc 1 0 0 0 0 0 0 0 0");
-            script->CompileAndRun(nullptr);
-            SKSE::log::info("Stand proud recovery ran movement-only epc: movementBefore={} movementAfter={}",
-                before, controls->IsMovementControlsEnabled());
         }
 
         std::string CannotStart(RE::PlayerCharacter* player)
@@ -510,21 +448,15 @@ namespace SkyEmote
             if (!face_preview->face.Active()) StopFacePreview(player);
         }
 
-        std::expected<std::vector<PoseClip>, std::string> LoadDirectClips(
-            const std::string& scope, const std::vector<PlaybackStep>& steps)
+        std::expected<PoseClip, std::string> LoadDirectClip(const std::string& scope, const std::string& id)
         {
             const auto data = std::filesystem::path(REL::Module::get().filePath().data()).parent_path() / L"Data";
-            std::vector<PoseClip> clips;
-            clips.reserve(steps.size());
-            for (const auto& step : steps) {
-                const auto file = ClipPath(scope, step.event);
-                std::ifstream input(data / file, std::ios::binary);
-                if (!input) return std::unexpected("Missing or unreadable Data/" + file + ".");
-                auto clip = ReadPoseClip(input);
-                if (!clip) return std::unexpected("Data/" + file + ": " + clip.error() + ".");
-                clips.push_back(std::move(*clip));
-            }
-            return clips;
+            const auto file = ClipPath(scope, id);
+            std::ifstream input(data / file, std::ios::binary);
+            if (!input) return std::unexpected("Missing or unreadable Data/" + file + ".");
+            auto clip = ReadPoseClip(input);
+            if (!clip) return std::unexpected("Data/" + file + ": " + clip.error() + ".");
+            return clip;
         }
 
         std::string CannotPlayDirect(RE::PlayerCharacter& player)
@@ -728,9 +660,12 @@ namespace SkyEmote
                     return;
                 }
                 if (playback->step_started) {
-                    const auto& clip = playback->direct_clips[playback->step_index];
+                    const bool playing = playback->phase == Phase::Playing;
+                    const auto& clip = playing && playback->direct_loop ?
+                        *playback->direct_loop : playback->direct_clips[playback->step_index];
                     const bool main = playback->step_index + 1 == playback->steps.size();
-                    const bool loop = main && playback->options.mode == PlaybackMode::Loop;
+                    const bool loop = main && playback->options.mode == PlaybackMode::Loop &&
+                        (playing || !playback->direct_loop);
                     auto sample = playback->clip_elapsed + delta;
                     if (playback->paired_start) {
                         playback->paired_uplink_seconds = Pairing::AdjustLead(
@@ -812,6 +747,14 @@ namespace SkyEmote
                     }
                     playback->elapsed = 0.0;
                     if (playback->step_index + 1 == playback->steps.size()) {
+                        if (playback->direct_loop) {
+                            if (!StartDirectPose(*player, *playback->direct_loop)) {
+                                ForgetPlayback();
+                                PublishCommandResult("The player's skeleton could not start the loop clip.", true);
+                                return;
+                            }
+                            playback->clip_elapsed = 0.0;
+                        }
                         playback->phase = Phase::Playing;
                         PublishStatus();
                     } else {
@@ -923,6 +866,7 @@ namespace SkyEmote
             (options.mode == PlaybackMode::Loop && options.duration_seconds != 0.0) ||
             (!options.state.empty() && options.mode != PlaybackMode::Loop) ||
             ((options.entry_seconds > 0.0 || options.state_only) && options.state.empty()) ||
+            (!options.loop_clip.empty() && (options.clip.empty() || options.entry_seconds == 0.0)) ||
             !std::all_of(options.setup.begin(), options.setup.end(), [](const PlaybackStep& step) {
                 return std::isfinite(step.seconds) && step.seconds > 0.0;
             })) {
@@ -956,15 +900,26 @@ namespace SkyEmote
                 return;
             }
             std::vector<PoseClip> direct_clips;
+            std::optional<PoseClip> direct_loop;
             if (direct) {
-                auto clips = LoadDirectClips(options.state_scope, plan.steps);
-                if (!clips) {
-                    PublishCommandResult(std::move(clips.error()), true);
-                    return;
+                direct_clips.reserve(plan.steps.size());
+                for (const auto& step : plan.steps) {
+                    auto clip = LoadDirectClip(options.state_scope, step.event);
+                    if (!clip) {
+                        PublishCommandResult(std::move(clip.error()), true);
+                        return;
+                    }
+                    direct_clips.push_back(std::move(*clip));
                 }
-                direct_clips = std::move(*clips);
+                if (!options.loop_clip.empty()) {
+                    auto clip = LoadDirectClip(options.state_scope, options.loop_clip);
+                    if (!clip) {
+                        PublishCommandResult(std::move(clip.error()), true);
+                        return;
+                    }
+                    direct_loop.emplace(std::move(*clip));
+                }
             }
-            ClearMovementRecovery();
             StopFacePreview(player);
             const bool native_idle = plan.reuse && OwnsGraph(player) && playback->native_idle_started;
             // Native idle forms need their special-idle exit before an unrelated replacement.
@@ -978,6 +933,7 @@ namespace SkyEmote
             playback.emplace(Playback{event, name.empty() ? animation : name, options,
                 session_id.load(), request, RE::NiPointer<RE::NiAVObject>(player->Get3D(false))});
             playback->direct_clips = std::move(direct_clips);
+            playback->direct_loop = std::move(direct_loop);
             playback->native_idle_started = native_idle;
             playback->steps = plan.steps;
             playback->state = plan.initial_state;
@@ -1032,7 +988,6 @@ namespace SkyEmote
         if (staged && (loop || !partner_clip || !partner.Is3DLoaded() || partner.IsDead() ||
             partner.GetParentCell() != player->GetParentCell())) return false;
         const auto request = ++request_id;
-        ClearMovementRecovery();
         StopFacePreview(player);
         playback.emplace(Playback{{}, std::move(name), std::move(options),
             session_id.load(), request, RE::NiPointer<RE::NiAVObject>(player->Get3D(false))});
@@ -1094,7 +1049,6 @@ namespace SkyEmote
             }
             const bool waiting = playback->phase == Phase::WaitingForWeapon;
             const bool native_idle = playback->native_idle_started;
-            if (!player->IsDead()) QueueStandProudRecovery();
             ForgetPlayback();
             if (!player || !player->Is3DLoaded() || player->IsDead()) {
                 PublishCommandResult("Player animation graph is unavailable.", true);
@@ -1121,7 +1075,6 @@ namespace SkyEmote
             !player->IsInRagdollState() && state && !state->IsStaggered();
         const bool had_playback = playback.has_value();
         const bool native_idle = reset && playback->native_idle_started;
-        if (reset) QueueStandProudRecovery();
         ForgetPlayback();
         if (reset) {
             ResetGraph(player, native_idle);
@@ -1133,7 +1086,7 @@ namespace SkyEmote
 
     void QueuePlaybackUpdate()
     {
-        if ((!active_id.load() && !FacePreviewActive() && !deferred_face_active.load() && !movement_recovery_pending.load()) ||
+        if ((!active_id.load() && !FacePreviewActive() && !deferred_face_active.load()) ||
             update_pending.exchange(true)) {
             return;
         }
@@ -1146,7 +1099,6 @@ namespace SkyEmote
             const std::scoped_lock lock(playback_state_mutex);
             TickDeferredFace();
             TickFacePreview();
-            TickMovementRecovery();
             TickPlayback();
             update_pending.store(false);
         });

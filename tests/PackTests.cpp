@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Pack.h"
+#include "StateSequence.h"
 
 #include <fstream>
 #include <iostream>
@@ -101,13 +102,33 @@ int main(int argc, char** argv)
         const auto& toast = find("idlemq201toaststart").playback;
         Check(toast.requires_state == "Drinking" && toast.setup[0].state_after == toast.requires_state,
             "Toast cannot quickstart into its parent state");
+        const auto& proud = find("idlesoldierwallenter");
+        Check(proud.event.empty() && proud.playback.clip == "stand-proud" &&
+            proud.playback.mode == SkyEmote::PlaybackMode::Loop, "Stand proud must use only a direct loop");
+        const auto& crossed = find("idlesoldierwallarmscrossed");
+        Check(crossed.variant_of == proud.id && crossed.event.empty() && crossed.playback.clip == "stand-proud-arms-crossed" &&
+            crossed.playback.state != proud.playback.state, "Stand proud variants need separate held poses");
+        const auto& lower = find("idlenocturnalenter").playback;
+        const auto& rise = find("idlenocturnal_rise").playback;
         const auto& floatAction = find("idlenocturnal_idlea").playback;
-        Check(floatAction.setup.size() == 2 && floatAction.setup[0].state_after == "Floating" &&
-            floatAction.setup[1].state_after == floatAction.requires_state, "Floating lost its two-stage entry");
         const auto& floatExit = find("idlenocturnal_exit").playback;
-        Check(floatExit.mode == SkyEmote::PlaybackMode::Loop && floatExit.state == "Floating (lowered)" &&
-            floatExit.requires_state == "Floating (raised)" && floatExit.setup.empty(),
-            "Unrise should retain lower floating without quickstarting or resetting to standing");
+        Check(rise.requires_state == lower.state && rise.loop_clip == floatAction.clip &&
+            floatExit.state == lower.state && floatExit.loop_clip == lower.clip &&
+            floatExit.requires_state == rise.state && floatExit.setup.empty(),
+            "Nocturnal transitions must use a separate entry and a matching idle");
+        const auto quickstart = SkyEmote::PlanStateSequence(floatAction.clip, floatAction, {});
+        Check(quickstart.steps.size() == 3 && quickstart.steps[0].event == lower.clip &&
+            quickstart.steps[1].event == rise.clip && quickstart.steps[1].seconds == rise.entry_seconds,
+            "Selecting a float idle from standing must complete the rise first");
+        const SkyEmote::HeldState descending{"vanilla", rise.state, SkyEmote::EnteringState{
+            {floatExit.clip, floatExit.entry_seconds, floatExit.state}, 2.1, true}};
+        const auto rise_again = SkyEmote::PlanStateSequence(rise.clip, rise, descending);
+        Check(rise_again.reuse && rise_again.preserve_first && rise_again.first_elapsed == 2.1 &&
+            rise_again.steps.size() == 2 && rise_again.steps[0].event == floatExit.clip &&
+            rise_again.steps[1].event == rise.clip, "Rise must finish an in-progress descent before starting");
+        const auto change_idle = SkyEmote::PlanStateSequence(floatAction.clip, floatAction, {"vanilla", rise.state, {}});
+        Check(change_idle.reuse && change_idle.steps.size() == 1 && change_idle.steps[0].event == floatAction.clip,
+            "Changing an idle while raised must skip the rise");
 
         // Ledger authoring needs its entry before writing, while independent poses enter once.
         const auto& ledger = find("idlewriteledgerenter").playback;
@@ -195,6 +216,19 @@ int main(int argc, char** argv)
         directEmote["clip"] = "dance.loop";
         directEmote["setup"][0] = {{"event", "IdleWave"}, {"seconds", 1.0}};
         Reject(direct.dump(), ep + "/setup/0/clip");
+        directEmote.erase("setup");
+        directEmote["loop_clip"] = "dance.idle";
+        Reject(direct.dump(), ep + "/loop_clip", "entry timing");
+        directEmote["mode"] = "loop";
+        directEmote["state"] = "Dancing";
+        directEmote["entry_seconds"] = 2.0;
+        const auto withLoop = Accept(direct.dump());
+        Check(withLoop.categories[0].sections[0].emotes[0].playback.loop_clip == "dance.idle" &&
+            withLoop.required_files.size() == 2 &&
+            withLoop.required_files[1] == SkyEmote::ClipPath(withLoop.id, "dance.idle"),
+            "Separate loop clip must be parsed and collected as a required file");
+        directEmote["loop_clip"] = "../outside";
+        Reject(direct.dump(), ep + "/loop_clip", "clip ID");
         field("/schema", true, false);
         field("/schema", 1.0, true);
         const auto descriptionPath = ep + "/description";

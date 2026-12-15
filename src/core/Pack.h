@@ -79,6 +79,8 @@ namespace SkyEmote
         std::optional<FacePose> face;
         // Direct playback uses pack-local clip IDs for the main action and setup steps.
         std::string clip;
+        // After entry, an optional second clip sustains the held pose.
+        std::string loop_clip;
     };
 
     enum class EmoteAction { Play, Stop };

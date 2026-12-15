@@ -227,6 +227,14 @@ namespace SkyEmote
                 Require(!options.state.empty(), path + "/entry_seconds", "Entry timing requires a held state");
                 options.entry_seconds = Seconds(emote["entry_seconds"], path + "/entry_seconds");
             }
+            if (emote.contains("loop_clip")) {
+                const auto field = path + "/loop_clip";
+                Require(direct && options.entry_seconds > 0.0, field,
+                    "A loop clip requires direct playback and entry timing");
+                options.loop_clip = Text(emote["loop_clip"], field);
+                Require(ValidId(options.loop_clip) && options.loop_clip.back() != '.', field,
+                    "Expected a lowercase clip ID");
+            }
             if (emote.contains("state_only")) {
                 Require(emote["state_only"].is_boolean(), path + "/state_only", "Expected a Boolean");
                 options.state_only = emote["state_only"].get<bool>();
@@ -291,7 +299,7 @@ namespace SkyEmote
             Fields(emote, path, {"id", "name", source, "mode"},
                 {"duration_seconds", "repeat_interval_seconds", "state", "requires_state",
                     "entry_seconds", "state_only", "setup", "variant_of", "allow_movement", "hidden", "idle_form",
-                    "face", "description"});
+                 "face", "description", "loop_clip"});
             auto animation = Text(emote[source], path + "/" + source);
             if (direct) {
                 Require(ValidId(animation) && animation.back() != '.', path + "/clip", "Expected a lowercase clip ID");
@@ -481,6 +489,7 @@ namespace SkyEmote
                         for (const auto& emote : section.emotes) {
                             if (emote.playback.clip.empty()) continue;
                             addClip(emote.playback.clip);
+                            if (!emote.playback.loop_clip.empty()) addClip(emote.playback.loop_clip);
                             for (const auto& step : emote.playback.setup) addClip(step.event);
                         }
                     }

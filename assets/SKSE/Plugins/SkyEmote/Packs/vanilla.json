@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "id": "vanilla",
   "name": "Vanilla",
   "categories": [
@@ -1420,15 +1420,14 @@
         },
         {
           "id": "float",
-          "name": "Nocturnal (buggy)",
+          "name": "Nocturnal",
           "emotes": [
             {
               "id": "idlenocturnalenter",
               "name": "Start floating",
-              "event": "IdleNocturnalEnter",
+              "clip": "nocturnal-lowered",
               "mode": "loop",
-              "state": "Floating",
-              "entry_seconds": 5.2,
+              "state": "Floating (lowered)",
               "state_only": true,
               "face": {
                 "mood": "puzzled",
@@ -1445,16 +1444,17 @@
             {
               "id": "idlenocturnal_rise",
               "name": "Rise",
-              "event": "IdleNocturnal_Rise",
+              "clip": "nocturnal-rise",
+              "loop_clip": "nocturnal-idle-a",
               "mode": "loop",
               "state": "Floating (raised)",
-              "entry_seconds": 5.2,
-              "requires_state": "Floating",
+              "entry_seconds": 5,
+              "requires_state": "Floating (lowered)",
               "setup": [
                 {
-                  "event": "IdleNocturnalEnter",
-                  "seconds": 5.2,
-                  "state_after": "Floating"
+                  "clip": "nocturnal-lowered",
+                  "seconds": 0.0333333333,
+                  "state_after": "Floating (lowered)"
                 }
               ],
               "state_only": true,
@@ -1473,20 +1473,19 @@
             {
               "id": "idlenocturnal_idlea",
               "name": "Float idle - A",
-              "event": "IdleNocturnal_IdleA",
+              "clip": "nocturnal-idle-a",
               "mode": "loop",
               "state": "Floating (raised)",
-              "entry_seconds": 3,
               "requires_state": "Floating (raised)",
               "setup": [
                 {
-                  "event": "IdleNocturnalEnter",
-                  "seconds": 5.2,
-                  "state_after": "Floating"
+                  "clip": "nocturnal-lowered",
+                  "seconds": 0.0333333333,
+                  "state_after": "Floating (lowered)"
                 },
                 {
-                  "event": "IdleNocturnal_Rise",
-                  "seconds": 5.2,
+                  "clip": "nocturnal-rise",
+                  "seconds": 5,
                   "state_after": "Floating (raised)"
                 }
               ],
@@ -1505,20 +1504,19 @@
             {
               "id": "idlenocturnal_idleb",
               "name": "Float idle - B",
-              "event": "IdleNocturnal_IdleB",
+              "clip": "nocturnal-idle-b",
               "mode": "loop",
               "state": "Floating (raised)",
-              "entry_seconds": 3,
               "requires_state": "Floating (raised)",
               "setup": [
                 {
-                  "event": "IdleNocturnalEnter",
-                  "seconds": 5.2,
-                  "state_after": "Floating"
+                  "clip": "nocturnal-lowered",
+                  "seconds": 0.0333333333,
+                  "state_after": "Floating (lowered)"
                 },
                 {
-                  "event": "IdleNocturnal_Rise",
-                  "seconds": 5.2,
+                  "clip": "nocturnal-rise",
+                  "seconds": 5,
                   "state_after": "Floating (raised)"
                 }
               ],
@@ -1537,20 +1535,19 @@
             {
               "id": "idlenocturnal_lookleft",
               "name": "Look left",
-              "event": "IdleNocturnal_LookLeft",
+              "clip": "nocturnal-look-left",
               "mode": "loop",
               "state": "Floating (raised)",
-              "entry_seconds": 3,
               "requires_state": "Floating (raised)",
               "setup": [
                 {
-                  "event": "IdleNocturnalEnter",
-                  "seconds": 5.2,
-                  "state_after": "Floating"
+                  "clip": "nocturnal-lowered",
+                  "seconds": 0.0333333333,
+                  "state_after": "Floating (lowered)"
                 },
                 {
-                  "event": "IdleNocturnal_Rise",
-                  "seconds": 5.2,
+                  "clip": "nocturnal-rise",
+                  "seconds": 5,
                   "state_after": "Floating (raised)"
                 }
               ],
@@ -1569,20 +1566,19 @@
             {
               "id": "idlenocturnal_lookright",
               "name": "Look right",
-              "event": "IdleNocturnal_LookRight",
+              "clip": "nocturnal-look-right",
               "mode": "loop",
               "state": "Floating (raised)",
-              "entry_seconds": 3,
               "requires_state": "Floating (raised)",
               "setup": [
                 {
-                  "event": "IdleNocturnalEnter",
-                  "seconds": 5.2,
-                  "state_after": "Floating"
+                  "clip": "nocturnal-lowered",
+                  "seconds": 0.0333333333,
+                  "state_after": "Floating (lowered)"
                 },
                 {
-                  "event": "IdleNocturnal_Rise",
-                  "seconds": 5.2,
+                  "clip": "nocturnal-rise",
+                  "seconds": 5,
                   "state_after": "Floating (raised)"
                 }
               ],
@@ -1600,12 +1596,13 @@
             },
             {
               "id": "idlenocturnal_exit",
-              "name": "Unrise",
-              "event": "IdleNocturnal_Exit",
+              "name": "Go under",
+              "clip": "nocturnal-descend",
+              "loop_clip": "nocturnal-lowered",
               "mode": "loop",
               "requires_state": "Floating (raised)",
               "state": "Floating (lowered)",
-              "entry_seconds": 5.2,
+              "entry_seconds": 5,
               "state_only": true,
               "face": {
                 "mood": "puzzled",
@@ -2364,10 +2361,31 @@
           "emotes": [
             {
               "id": "idlesoldierwallenter",
-              "name": "Stand proud",
-              "event": "IdleWallSoldierEnterInstant",
+              "name": "Stand proud (Hands on hips)",
+              "clip": "stand-proud",
               "mode": "loop",
-              "state": "Stand proud",
+              "state": "Stand proud (Hands on hips)",
+              "state_only": true,
+              "face": {
+                "mood": "happy",
+                "strength": 0.67,
+                "modifiers": {
+                  "brow_up_left": 0.27,
+                  "brow_up_right": 0.27
+                },
+                "phonemes": {
+                  "eee": 0.22
+                }
+              },
+              "description": "Proud smile"
+            },
+            {
+              "id": "idlesoldierwallarmscrossed",
+              "name": "Stand proud (Arms crossed)",
+              "variant_of": "idlesoldierwallenter",
+              "clip": "stand-proud-arms-crossed",
+              "mode": "loop",
+              "state": "Stand proud (Arms crossed)",
               "state_only": true,
               "face": {
                 "mood": "happy",
