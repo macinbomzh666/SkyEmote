@@ -637,12 +637,24 @@ namespace SkyEmote
         auto ParseDances(std::string_view file, std::string_view text)
         {
             return ParseManifest<DancePack>(file, text, [&](const Json& json) {
-                Fields(json, "", {"schema", "id", "name", "dances"});
+                Fields(json, "", {"schema", "id", "name", "dances"}, {"height_fit"});
                 Require(json["schema"] == 1, "/schema", "Expected paired schema 1");
                 Ids packs, dances;
                 DancePack pack{Id(json["id"], "/id", packs), std::string(file), {}};
                 Require(pack.id != "playerhub-paired" && pack.id.back() != '.', "/id", "Reserved pack folder");
                 const auto name = Text(json["name"], "/name", true);
+                std::optional<HeightFit> fit;
+                if (json.contains("height_fit")) {
+                    const auto& spec = json["height_fit"];
+                    Fields(spec, "/height_fit", {"leader", "follower", "range"});
+                    const auto scale = [&](const std::string& key) {
+                        const auto value = spec[key].is_number() ? spec[key].get<float>() : 0.0F;
+                        Require(std::isfinite(value) && value > 0, "/height_fit/" + key, "Expected a positive scale");
+                        return value;
+                    };
+                    fit = HeightFit{{scale("leader"), scale("follower")}, scale("range")};
+                    Require(fit->range < 1, "/height_fit/range", "Expected a fraction below one");
+                }
                 const auto& list = Array(json["dances"], "/dances");
                 for (std::size_t i = 0; i < list.size(); ++i) {
                     const auto path = "/dances/" + std::to_string(i);
@@ -669,6 +681,7 @@ namespace SkyEmote
                         candidate.roles = {Text(labels[0], path + "/roles/0", true), Text(labels[1], path + "/roles/1", true)};
                         Require(candidate.roles[0] != candidate.roles[1], path + "/roles", "Use distinct role names");
                     }
+                    candidate.height_fit = fit;
                     pack.dances.emplace_back(std::move(id), std::move(candidate));
                 }
                 return pack;
@@ -692,13 +705,21 @@ namespace SkyEmote
             number(dance.forward);
             number(dance.turn);
             number(dance.loop);
-            for (const auto& clip : parts) {
+            const auto hashClip = [&](const auto& clip) {
                 number(clip->frames);
                 number(clip->seconds);
                 for (const auto& track : clip->tracks) {
                     add(track.bone);
                     add({reinterpret_cast<const char*>(track.samples.data()), track.samples.size() * sizeof(PoseSample)});
                 }
+            };
+            for (const auto& clip : parts) hashClip(clip);
+            if (dance.height_fit) {
+                const auto& fit = *dance.height_fit;
+                for (const auto scale : fit.reference) number(scale);
+                number(fit.range);
+                for (const auto& variant : fit.variants)
+                    for (const auto& clip : variant) hashClip(clip);
             }
             return static_cast<Clip>(PackBit | (hash & (PackBit - 1U)));
         }
@@ -724,6 +745,22 @@ namespace SkyEmote
                 auto clip = ReadPoseClip(input);
                 if (!clip) return fail(path + ": " + clip.error());
                 parts[role] = std::make_shared<const PoseClip>(std::move(*clip));
+                if (!candidate.height_fit) continue;
+                const auto& base = *parts[role];
+                for (unsigned side = 0; side < 2; ++side) {
+                    const auto fileName = ClipPath(candidate.pack, stem + (side ? "-tall-follower" : "-tall-leader"));
+                    std::ifstream stream(data / fileName, std::ios::binary);
+                    if (!stream) return fail("Missing height fit " + fileName);
+                    auto variant = ReadPoseClip(stream);
+                    if (!variant) return fail(fileName + ": " + variant.error());
+                    if (variant->frames != base.frames || variant->seconds != base.seconds)
+                        return fail("Mismatched height fit timing in " + fileName);
+                    for (const auto& track : variant->tracks) {
+                        if (std::ranges::find(base.tracks, track.bone, &PoseTrack::bone) == base.tracks.end())
+                            return fail("Unknown height fit bone in " + fileName);
+                    }
+                    candidate.height_fit->variants[side][role] = std::make_shared<const PoseClip>(std::move(*variant));
+                }
             }
             if (!parts[0]) return;
             if ((!file.empty() || candidate.loop || UsesVanillaPair(candidate.code)) &&

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PoseClip.h"
+#include "PairedClips.h"
 
 #include <algorithm>
 #include <bit>
@@ -43,6 +44,41 @@ namespace SkyEmote
             Normalize(pose.rotation);
             return pose;
         }
+    }
+
+    Pairing::Formation Pairing::MeasureFormation(const HeightFit& fit, std::array<float, 2> scales)
+    {
+        const float a = scales[0] / fit.reference[0];
+        const float b = scales[1] / fit.reference[1];
+        // Shared size sets the formation. Only the relative size changes the hold.
+        return {(a + b) * .5F, std::clamp((a - b) / (a + b), -fit.range, fit.range)};
+    }
+
+    PoseClip Pairing::FitRole(const PoseClip& source, const HeightFit& fit, Formation formation, unsigned role)
+    {
+        PoseClip result = source;
+        if (std::abs(formation.difference) < .0001F) return result;
+        const auto& variant = *fit.variants[formation.difference < 0][role];
+        const float blend = std::abs(formation.difference) / fit.range;
+        for (const auto& adjustment : variant.tracks) {
+            auto track = std::ranges::find(result.tracks, adjustment.bone, &PoseTrack::bone);
+            if (track == result.tracks.end()) continue;
+            auto& samples = track->samples;
+            if (samples.size() == 1 && adjustment.samples.size() > 1)
+                samples.resize(result.frames, samples.front());
+            for (std::size_t i = 0; i < samples.size(); ++i)
+                samples[i] = Interpolate(samples[i], adjustment.samples[adjustment.samples.size() == 1 ? 0 : i], blend);
+        }
+        // Both actors must travel the same world distance despite different skeleton scales.
+        const auto travel = 1.0F / (1.0F + (role ? -formation.difference : formation.difference));
+        for (auto& track : result.tracks) {
+            if (track.bone != "NPC COM [COM ]") continue;
+            for (auto& sample : track.samples) {
+                sample.translation[0] *= travel;
+                sample.translation[1] *= travel;
+            }
+        }
+        return result;
     }
 
     void PoseClip::Sample(double elapsed, bool loop, std::span<PoseSample> output) const

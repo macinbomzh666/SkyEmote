@@ -3,6 +3,7 @@
 #include "PairedClips.h"
 
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -56,9 +57,9 @@ namespace
         write(1U);
         write(2U);
         write(seconds);
-        write(std::uint8_t{3});
+        write(std::uint8_t{14});
         write(1U);
-        bytes += "COM";
+        bytes += "NPC COM [COM ]";
         write(SkyEmote::PoseSample{{x, 0, 0}, {0, 0, 0, 1}});
         return bytes;
     }
@@ -93,6 +94,30 @@ namespace
         Check(IsPackClip(entry.code) && !entry.loop && entry.right == -12 && entry.turn == 120 &&
             Invitation("Mira", entry, true) == "Join Mira for Demo / Swing as Follower?",
             "One-shot pair lost its formation or role");
+
+        auto adjusted = doc;
+        adjusted["height_fit"] = {{"leader", 1.03}, {"follower", 1}, {"range", .08}};
+        data.Write(folder / "a.json", adjusted.dump());
+        Check(load().entries.empty() && !errors.empty(), "Missing height variants accepted");
+        for (const std::string role : {"lead", "follow"}) {
+            data.Write(SkyEmote::ClipPath("demo", role + "-tall-leader"), Role(2, 10.8F));
+            data.Write(SkyEmote::ClipPath("demo", role + "-tall-follower"), Role(2, 5.4F));
+        }
+        const auto fitted = load();
+        Check(fitted.entries.size() == 1 && errors.empty(), "Height variants failed to load");
+        const auto code = fitted.entries.front().code;
+        const auto& fit = fitted.entries.front().height_fit.value();
+        const auto& source = *fitted.clips.at(code)[0];
+        const auto travel = [&](Formation form) {
+            return FitRole(source, fit, form, 0).tracks.front().samples.front().translation[0];
+        };
+        const auto shared = MeasureFormation(fit, {2.06F, 2});
+        Check(code != entry.code && shared.scale == 2 && travel(shared) == 0, "Reference height changed");
+        Check(std::abs(travel(MeasureFormation(fit, {1.5F, 1})) - 10) < .001F &&
+            std::abs(travel(MeasureFormation(fit, {1.03F * .96F, 1.04F})) - 2.7F / .96F) < .001F &&
+            source.tracks.front().samples.front().translation[0] == 0, "Incorrect height blend or shared pose mutated");
+        data.Write(SkyEmote::ClipPath("demo", "lead-tall-leader"), Role(3, 1));
+        Check(load().entries.empty() && !errors.empty(), "Wrong height variant duration accepted");
 
         // Side-by-side pairs can label the first and second tracks independently.
         auto& roles = doc["dances"][0]["roles"];

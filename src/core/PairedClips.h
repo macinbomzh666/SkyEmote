@@ -55,6 +55,24 @@ namespace SkyEmote::Pairing
         return part == Part::ArmedFinisher && equipped;
     }
 
+    using Parts = std::array<std::shared_ptr<const PoseClip>, 2>;
+
+    struct HeightFit
+    {
+        std::array<float, 2> reference;
+        float range;
+        std::array<Parts, 2> variants{};
+    };
+
+    struct Formation
+    {
+        float scale;
+        float difference;
+    };
+
+    Formation MeasureFormation(const HeightFit& fit, std::array<float, 2> scales);
+    PoseClip FitRole(const PoseClip& source, const HeightFit& fit, Formation formation, unsigned role);
+
     struct Candidate
     {
         Clip code;
@@ -69,6 +87,7 @@ namespace SkyEmote::Pairing
         std::string pack = "playerhub-paired";
         std::string pack_name = "PlayerHub";
         std::array<std::string, 2> roles{};
+        std::optional<HeightFit> height_fit{};
     };
 
     inline const std::array candidates{
@@ -92,7 +111,6 @@ namespace SkyEmote::Pairing
         Candidate{Clip::DualWieldFinisher, "Dual-Blade Combo", "dual-wield-finisher", "dual-wield-finisher-receiver", 0.0F, 77.70F}
     };
 
-    using Parts = std::array<std::shared_ptr<const PoseClip>, 2>;
     struct PairedCatalogue
     {
         std::vector<Candidate> entries;
