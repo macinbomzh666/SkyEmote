@@ -29,12 +29,32 @@ keys. You can also use SkyEmote's reply buttons when its invitation reaches the
 front. Received SkyEmote invitations expire after about 25 seconds, including
 time spent waiting in the queue.
 
-All paired emotes use a shared start time and PlayerHub round-trip latency
+Paired emotes use a shared start time and PlayerHub round-trip latency
 to keep the two roles in sync. SkyEmote also redraws matching poses on the nearby PlayerHub actor. Use automatic time on both PCs. In the
 PlayerHub tab, leave ping on automatic for supported PlayerHub builds or
 enter the round-trip time from PlayerHub. Zero disables latency compensation.
 Paired clips use their authored tracks and starting offsets. Hand contact
 can vary with character height.
+
+If a message goes missing, SkyEmote retries while the handshake still has
+time. If the start time looks inconsistent, the invitee sees a clock warning
+and tries a local countdown. Both players still need to confirm the start.
+Timing may drift on a retry. Sync both system clocks for best results.
+For troubleshooting, compare the matching `invite` numbers under
+`Pair timing` in both SkyEmote logs.
+
+### Paired packs
+
+When more than one pack is available, choose **Paired pack** in the
+**PlayerHub** tab, then **Paired emote** and **Inviter’s part**. The
+**PlayerHub** pack contains the original paired emotes, dances and finishers.
+Use a broad, flat area for traveling steps and lifts.
+
+Both partners need SkyEmote 1.6 or newer and the same [paired dance pack](paired-packs.md)
+for added dances. The invitation identifies the dance and both motion tracks.
+An unavailable or different version can cause a missing-pack reply. Support
+for 1.5.2 is deprecated. Original pairs still work with 1.5.2, but that version
+ignores new pack invitations and the sender will time out.
 
 ## Vanilla paired actions
 
@@ -208,13 +228,16 @@ Selecting a solo emote ends the previous animation. It starts when the
 player’s hands are ready. The transition takes up to four seconds. Stop cancels a pending selection
 without forcing Skyrim out of its weapon transition. Closing the menu
 keeps the animation playing. Moving, jumping, attacking, drawing weapons or
-activating something cancels it. Being in combat alone does not block emotes.
+activating something cancels it. Attack and block clicks cancel playback only
+when they reach Skyrim’s attack handler. Clicks consumed by an overlay such
+as Risa should leave playback running. Being in combat alone does not block emotes.
 
 The state row identifies a held pose and whether it is transitioning. Related
 buttons reuse that state. You can select Turn one page, Raise a glass or Float
 idle directly from standing and their setup will run first. Repeatedly selecting
 Read book, Hold drink or an already achieved Rise does not restart its entry.
-Stand proud and Nocturnal play as direct poses on the third-person model.
+Stand proud, Nocturnal, Sit cross-legged and Pray play as direct poses on the
+third-person model.
 Use Stand proud's variant picker to choose Hands on hips or Arms crossed.
 Nocturnal's Rise ends in a floating idle. You can switch idles or look to
 either side while raised. Go under puts the model below ground until you
@@ -313,3 +336,6 @@ If the font file is unavailable, it uses ImGui's embedded font.
 
 Harkon groups the four Walk and explain gestures under World. Stand proud enters
 its held stance directly, skipping the turning/backward furniture-entry motion.
+Sit cross-legged and Pray play their original entry once and then hold the pose
+without putting the player into Skyrim's seated state. Move or use Stop animation
+to release either pose. Pray standing is a separate emote.

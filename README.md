@@ -12,8 +12,8 @@ When PlayerHub 3.2.0 or newer exposes its API, SkyEmote requests a pose
 stream for every accepted animation, including schema v1 and v2 packs
 such as GSPoses. Paired invitations require PlayerHub on both PCs.
 
-See [settings and usage](docs/settings.md), the [pack format](docs/packs.md)
-and [third-party notices](THIRD_PARTY_NOTICES.md).
+See [settings and usage](docs/settings.md), the [solo pack format](docs/packs.md),
+[paired dance packs](docs/paired-packs.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Build on Fedora 44
 
@@ -34,9 +34,9 @@ bash tools/check.sh
 The output is `build/linux/SkyEmote.zip`. Install it with a mod manager.
 It contains `SKSE/Plugins/SkyEmote.dll` and license notices.
 
-Stand proud and the Nocturnal section also need pose clips generated from
-your Skyrim SE animation archive. With Python 3, NumPy, liblz4 and the
-PyNifly HKX decoder directory available, run:
+Stand proud, the Nocturnal section, Sit cross-legged and Pray use pose clips
+generated from your Skyrim SE animation archive. With Python 3, NumPy, liblz4
+and the PyNifly HKX decoder directory available, run:
 
 ```bash
 python3 -B tools/prepare_vanilla_solo.py \
@@ -45,7 +45,6 @@ python3 -B tools/prepare_vanilla_solo.py \
 ```
 
 Install the generated directory as a companion mod alongside SkyEmote.
-It contains only the clips used by those two catalogue sections.
 
 The local pipeline builds dependencies, runs functional tests through Wine,
 builds the plugin and verifies the ZIP. It stops on failure. To rerun only the
