@@ -4,6 +4,7 @@
 #include "PairSignal.h"
 #include <RE/N/NiMatrix3.h>
 #include <memory>
+#include <optional>
 
 namespace RE { class Actor; class PlayerCharacter; }
 
@@ -17,11 +18,11 @@ namespace SkyEmote
     bool InstallDirectPoseHooks();
     bool DirectPoseAvailable();
     bool StartDirectPose(RE::PlayerCharacter& player, const PoseClip& clip);
-    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop);
+    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z = {});
     bool StartPairedPartnerPose(RE::Actor& actor, std::shared_ptr<const PoseClip> clip, Pairing::Clock::time_point start,
         bool loop, bool track_phase);
     bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since, double minimum_phase = 0.0);
-    bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed);
+    bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed, std::optional<float> plane_z);
     void StopPairedPartnerPose();
     void StopDirectPose();
     void DiscardDirectPose();

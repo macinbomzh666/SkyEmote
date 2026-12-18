@@ -119,6 +119,7 @@ namespace SkyEmote
             std::optional<PoseClip> direct_loop;
             double clip_elapsed = 0.0;
             std::optional<Clock::time_point> paired_start;
+            std::optional<float> paired_plane_z;
             double paired_uplink_seconds = 0.0;
             bool paired_drawn = false;
             RE::ActorHandle paired_partner;
@@ -577,7 +578,7 @@ namespace SkyEmote
             if (!partner || !partner->Is3DLoaded() || partner->IsDead() || partner->IsInRagdollState() ||
                 partner->GetParentCell() != player.GetParentCell() ||
                 (partner->GetPosition() - playback->paired_partner_origin).SqrLength() > 24.0F * 24.0F ||
-                !UpdatePairedPartnerPose(*partner, sample)) return false;
+                !UpdatePairedPartnerPose(*partner, sample, playback->paired_plane_z)) return false;
             if (!staged) return (partner->GetPosition() - player.GetPosition()).SqrLength() <= 600.0F * 600.0F;
             // Direct poses move bones while the actor references stay on their stage marks.
             if ((player.GetPosition() - staged->player_origin).SqrLength() > 12.0F * 12.0F || player.IsInWater() ||
@@ -680,7 +681,7 @@ namespace SkyEmote
                     } else {
                         playback->clip_elapsed = sample;
                     }
-                    if (!UpdateDirectPose(clip, sample, loop)) {
+                    if (!UpdateDirectPose(clip, sample, loop, playback->paired_plane_z)) {
                         InterruptPlayback();
                         return;
                     }
@@ -981,7 +982,8 @@ namespace SkyEmote
     }
 
     bool StartPairedPlayback(std::string name, PlaybackOptions options, PoseClip clip, Clock::time_point start,
-        double uplink_seconds, RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip, Pairing::Part kind, bool draw)
+        double uplink_seconds, RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip, Pairing::Part kind,
+        bool draw, std::optional<float> plane_z)
     {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!ready.load() || playback || !CannotStart(player).empty() || !CannotPlayDirect(*player).empty() ||
@@ -1001,13 +1003,14 @@ namespace SkyEmote
         TryStep(player);
         if (!playback) return false;
         const auto time = Pairing::PlaybackTime(std::chrono::duration<double>(Clock::now() - start).count(), uplink_seconds);
-        if (!UpdateDirectPose(playback->direct_clips.front(), time.sample, loop)) {
+        if (!UpdateDirectPose(playback->direct_clips.front(), time.sample, loop, plane_z)) {
             ForgetPlayback();
             PublishCommandResult("The player's skeleton could not start the paired clip.", true);
             return false;
         }
         playback->clip_elapsed = time.elapsed;
         playback->paired_start = start;
+        playback->paired_plane_z = plane_z;
         playback->paired_drawn = draw;
         playback->paired_uplink_seconds = uplink_seconds;
         if (partner_clip) {
@@ -1016,7 +1019,7 @@ namespace SkyEmote
                 playback->paired_partner = handle;
                 playback->paired_partner_origin = partner.GetPosition();
                 if (staged) playback->staged_pair.emplace(StagedPair{player->GetPosition(), kind});
-                UpdatePairedPartnerPose(partner, time.sample);
+                UpdatePairedPartnerPose(partner, time.sample, plane_z);
             } else if (staged) {
                 ForgetPlayback();
                 PublishCommandResult("The partner's skeleton could not start the paired clip.", true);

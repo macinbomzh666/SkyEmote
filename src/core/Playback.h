@@ -7,6 +7,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace RE { class Actor; class PlayerCharacter; }
@@ -39,7 +40,7 @@ namespace SkyEmote
     bool StartPairedPlayback(std::string name, PlaybackOptions options, PoseClip clip,
         std::chrono::steady_clock::time_point start, double uplink_seconds,
         RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip,
-        Pairing::Part part, bool draw);
+        Pairing::Part part, bool draw, std::optional<float> plane_z);
     void QueueStop();
     inline constexpr unsigned DefaultFacePlaybackIntensity = 85;
     inline constexpr unsigned MaxFacePlaybackIntensity = 150;

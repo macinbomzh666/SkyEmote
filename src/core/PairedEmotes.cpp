@@ -698,8 +698,14 @@ namespace SkyEmote
             const auto part = PartNames(candidate)[alternate];
             const auto kind = pair.message.LocalPart(pair.outbound);
             const auto send_lead = PairedUplinkSeconds();
+            std::optional<float> plane_z;
+            if (kind == Pairing::Part::Emote) {
+                plane_z = pair.host.position.z;
+                SKSE::log::info("Paired emote plane: clip={} inviter={} plane_z={:.2f} player_z={:.2f} peer_z={:.2f}",
+                    name, pair.outbound, *plane_z, player.GetPosition().z, peer.GetPosition().z);
+            }
             if (!pair.clip || !StartPairedPlayback(name, pair.playback, std::move(*pair.clip), *pair.start,
-                send_lead, peer, pair.partner_clip, kind, pair.draw)) {
+                send_lead, peer, pair.partner_clip, kind, pair.draw, plane_z)) {
                 Finish(&player, "Could not start the paired clip at the agreed position.");
                 return;
             }

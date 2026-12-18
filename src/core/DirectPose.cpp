@@ -51,11 +51,13 @@ namespace SkyEmote
         struct PoseBinding
         {
             RE::NiPointer<RE::NiAVObject> root;
+            RE::NiPointer<RE::NiAVObject> center_parent;
             const RE::BShkbAnimationGraph* graph{};
             const RE::hkaSkeleton* skeleton{};
             std::uint32_t bone_count{};
             std::vector<BoundBone> bones;
             std::vector<PoseSample> sampled;
+            std::optional<float> plane_offset;
             bool active{};
         };
 
@@ -245,6 +247,8 @@ namespace SkyEmote
             if (!SameGraph(target, graph) || target.root.get() != root) {
                 target = {};
                 target.root.reset(root);
+                static const RE::BSFixedString skeleton_root("NPC Root [Root]");
+                target.center_parent.reset(root->GetObjectByName(skeleton_root));
                 target.graph = &graph;
                 target.skeleton = skeleton;
                 target.bone_count = graph.boneNodes.size();
@@ -265,6 +269,7 @@ namespace SkyEmote
             if (!mapped) return false;
             target.sampled.resize(clip.tracks.size());
             clip.Sample(0.0, false, target.sampled);
+            target.plane_offset.reset();
             target.active = true;
             return true;
         }
@@ -288,7 +293,14 @@ namespace SkyEmote
                 bone.previous_slot = local;
                 const auto& pose = target.sampled[*bone.track];
                 const auto& q = pose.rotation;
-                const RE::NiPoint3 translation{pose.translation[0], pose.translation[1], pose.translation[2]};
+                RE::NiPoint3 translation{pose.translation[0], pose.translation[1], pose.translation[2]};
+                if (&bone == &target.bones.front() && target.plane_offset && target.center_parent) {
+                    const auto& parent = target.center_parent->world;
+                    if (std::isfinite(parent.scale) && parent.scale > 0.0F) {
+                        // Move the visual pose in world Z and retain the clip's vertical motion.
+                        translation += parent.rotate.Transpose() * RE::NiPoint3{0.0F, 0.0F, *target.plane_offset / parent.scale};
+                    }
+                }
                 if (blend == 1.0F) {
                     local->translate = translation;
                     local->rotate = RE::NiQuaternion(q[3], q[0], q[1], q[2]).ToRotation();
@@ -350,7 +362,13 @@ namespace SkyEmote
                 partner.clip->Sample(phase, partner.loop, partner.comparison);
                 const auto& t = partner.comparison[*target.bones.front().track].translation;
                 const RE::NiPoint3 position{t[0], t[1], t[2]};
-                const auto distance = (position - center->translate).SqrLength();
+                auto delta = position - center->translate;
+                // The sender's local floor offset is independent of the receiver's view.
+                if (target.plane_offset) {
+                    if (target.center_parent) delta = target.center_parent->world.rotate * delta;
+                    delta.z = 0.0F;
+                }
+                const auto distance = delta.SqrLength();
                 if (distance > 144.0F) continue;
                 std::size_t agreeing = 0;
                 auto error = distance / 144.0F;
@@ -568,11 +586,13 @@ namespace SkyEmote
         return false;
     }
 
-    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop)
+    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z)
     {
+        const auto* player = plane_z ? RE::PlayerCharacter::GetSingleton() : nullptr;
         const std::scoped_lock lock(pose_mutex);
         if (!binding.active) return false;
         clip.Sample(elapsed, loop, binding.sampled);
+        binding.plane_offset = plane_z && player ? std::optional{*plane_z - player->GetPosition().z} : std::nullopt;
         return true;
     }
 
@@ -617,12 +637,13 @@ namespace SkyEmote
         return false;
     }
 
-    bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed)
+    bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed, std::optional<float> plane_z)
     {
         const auto* root = actor.Get3D(false);
         const std::scoped_lock lock(pose_mutex);
         if (!partner_pose.binding.active || !root || partner_pose.binding.root.get() != root) return false;
         partner_pose.clip->Sample(elapsed, partner_pose.loop, partner_pose.binding.sampled);
+        partner_pose.binding.plane_offset = plane_z ? std::optional{*plane_z - actor.GetPosition().z} : std::nullopt;
         partner_pose.local_sampled = Pairing::Clock::now();
         return true;
     }

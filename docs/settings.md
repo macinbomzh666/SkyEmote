@@ -36,6 +36,11 @@ enter the round-trip time from PlayerHub. Zero disables latency compensation.
 Paired clips use their authored tracks and starting offsets. Hand contact
 can vary with character height.
 
+Paired emotes use the inviter’s starting height as their visual floor.
+The invitee’s actor still settles on the local terrain. On a slope, the
+shared pose can appear above or below that terrain. Authored lifts and
+steps keep their vertical motion.
+
 If a message goes missing, SkyEmote retries while the handshake still has
 time. If the start time looks inconsistent, the invitee sees a clock warning
 and tries a local countdown. Both players still need to confirm the start.
@@ -54,7 +59,8 @@ Both partners need SkyEmote 1.6 or newer and the same [paired dance pack](paired
 for added dances. The invitation identifies the dance and both motion tracks.
 An unavailable or different version can cause a missing-pack reply. Support
 for 1.5.2 is deprecated. Original pairs still work with 1.5.2, but that version
-ignores new pack invitations and the sender will time out.
+ignores new pack invitations and the sender will time out. A 1.5.2 invitee
+still uses its own clock check when accepting an original pair.
 
 ## Vanilla paired actions
 
