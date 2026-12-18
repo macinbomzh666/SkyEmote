@@ -115,6 +115,27 @@ namespace SkyEmote::Pairing
         return static_cast<std::uint16_t>(start_tick ^ 0x8000U);
     }
 
+    // A repeated packet from an earlier stage must not suppress a retry.
+    constexpr bool ExpectedReply(const PairMessage& sent, const PairMessage& reply)
+    {
+        if (reply.clip != sent.clip || reply.invitation != sent.invitation ||
+            reply.alternate_role != sent.alternate_role) return false;
+        if (sent.kind == PairKind::Invite) return reply.kind == PairKind::Accept;
+        if (reply.acceptance != sent.acceptance) return false;
+        if (sent.kind == PairKind::Accept) return reply.kind == PairKind::Start;
+        if (sent.kind == PairKind::Start)
+            return reply.kind == PairKind::Receipt && reply.start_tick == sent.start_tick;
+        return reply.kind == PairKind::Start && reply.start_tick == PairCommitTick(sent.start_tick);
+    }
+
+    inline constexpr auto PairStartLead = std::chrono::milliseconds{6500};
+    struct StartPlan
+    {
+        std::chrono::milliseconds raw;
+        std::chrono::milliseconds delay;
+        bool estimated;
+    };
+    StartPlan PlanStart(std::uint16_t tick, std::chrono::milliseconds utc, std::chrono::milliseconds since_accept);
     std::uint16_t PairStartTick(std::chrono::milliseconds utc);
-    std::optional<std::chrono::milliseconds> PairStartDelay(std::uint16_t start_tick, std::chrono::milliseconds utc);
+    std::chrono::milliseconds PairStartDelay(std::uint16_t start_tick, std::chrono::milliseconds utc);
 }

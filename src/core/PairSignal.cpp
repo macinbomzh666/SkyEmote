@@ -211,13 +211,26 @@ namespace SkyEmote::Pairing
         return static_cast<std::uint16_t>(utc / 10ms);
     }
 
-    std::optional<std::chrono::milliseconds> PairStartDelay(std::uint16_t start_tick, std::chrono::milliseconds utc)
+    std::chrono::milliseconds PairStartDelay(std::uint16_t start_tick, std::chrono::milliseconds utc)
     {
         using namespace std::chrono_literals;
-        const auto ticks = static_cast<std::uint16_t>(start_tick - PairStartTick(utc));
-        const auto delay = 10ms * ticks - utc % 10ms;
-        if (delay < 125ms || delay > 7s) return {};
-        return delay;
+        const auto ticks = static_cast<std::int16_t>(start_tick - PairStartTick(utc));
+        return 10ms * ticks - utc % 10ms;
+    }
+
+    StartPlan PlanStart(std::uint16_t tick, std::chrono::milliseconds utc, std::chrono::milliseconds since_accept)
+    {
+        using namespace std::chrono_literals;
+        const auto raw = PairStartDelay(tick, utc);
+        // A proposal cannot predate our acceptance. Allow a small clock difference
+        // and keep the common start even if a retransmission arrived late.
+        if (raw >= 2 * PairBurstTime + 650ms && raw <= PairStartLead &&
+            raw + since_accept >= PairStartLead - 250ms) return {raw, raw, false};
+
+        // Both legs include calibration. Bound the estimate so a missed first
+        // packet or a long weapon transition cannot consume the entire countdown.
+        const auto transit = std::clamp(since_accept / 2, PairCalibrationTime, PairBurstTime);
+        return {raw, PairStartLead - transit, true};
     }
 
     std::optional<LoadTranslation> CalibrateLoadTranslation(LoadTranslation baseline)

@@ -192,12 +192,38 @@ namespace
         const auto tick = PairStartTick(first + 4s);
         Check(PairStartDelay(tick, first) == 3997ms &&
             PairStartDelay(tick, second) == 3576ms &&
-            !PairStartDelay(tick, first - 4s) && !PairStartDelay(tick, first + 4s),
+            PairStartDelay(tick, first - 4s) == 7997ms && PairStartDelay(tick, first + 4s) == -3ms,
             "shared UTC deadline across tick rollover and different receive times");
         const auto later = PairStartTick(first + 6500ms);
         const auto commit = PairCommitTick(later);
-        Check(PairStartDelay(later, first) == 6497ms && !PairStartDelay(commit, first) && PairCommitTick(commit) == later,
+        Check(PairStartDelay(later, first) == 6497ms && PairStartDelay(commit, first) < 0ms && PairCommitTick(commit) == later,
             "Repeated proposals and final confirmations have distinct wire timestamps");
+        // Simulate both clock directions and delivery after the first proposal is lost.
+        const auto normal = PlanStart(later, first + 900ms, 1800ms);
+        const auto repeated = PlanStart(later, first + 2750ms, 3650ms);
+        Check(!normal.estimated && normal.delay == 5597ms && !repeated.estimated && repeated.delay == 3747ms,
+            "A repeated start must keep the original shared time");
+        for (const auto skew : {22s, -22s}) {
+            const auto estimated = PlanStart(later, first + 900ms + skew, 1800ms);
+            Check(estimated.estimated && estimated.delay == 5600ms, "Clock skew blocked the relative countdown");
+        }
+        const auto delayed = PlanStart(later, first + 25s, 6s);
+        Check(delayed.estimated && delayed.delay == PairStartLead - PairBurstTime,
+            "Slow acceptance exhausted the estimate");
+
+        // Only the current answer can suppress a retry or authorize the next stage.
+        const PairMessage request{PairKind::Invite, Clip::Waltz, invite, 123, 0};
+        const PairMessage reply{PairKind::Accept, Clip::Waltz, invite, accept, 0};
+        const PairMessage start{PairKind::Start, Clip::Waltz, invite, accept, later};
+        const PairMessage aligned{PairKind::Receipt, Clip::Waltz, invite, accept, later};
+        const PairMessage confirmed{PairKind::Start, Clip::Waltz, invite, accept, commit};
+        Check(ExpectedReply(request, reply) && ExpectedReply(reply, start) &&
+            ExpectedReply(start, aligned) && ExpectedReply(aligned, confirmed), "Handshake stalled");
+        Check(!ExpectedReply(start, reply) && !ExpectedReply(aligned, start) &&
+            !ExpectedReply(start, {PairKind::Receipt, Clip::Waltz, invite, accept, tick}) &&
+            !ExpectedReply(reply, {PairKind::Start, Clip::Waltz, invite, accept + 1, later}) &&
+            !ExpectedReply(reply, {PairKind::Start, Clip::Waltz, invite, accept, later, true}),
+            "Stale, wrong-role or unrelated packet blocked a retry");
         for (auto source_phase = 0ms; source_phase < 50ms; source_phase += 1ms) {
             for (const auto frame : {16ms, 33ms, 50ms}) {
                 for (auto render_phase = 0ms; render_phase < frame; render_phase += 1ms) {

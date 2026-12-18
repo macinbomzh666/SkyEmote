@@ -40,7 +40,6 @@ namespace SkyEmote
         constexpr auto pair_response_window = 7s;
         constexpr auto pair_invite_retry_delay = 1250ms;
         constexpr auto pair_accept_retry_delay = 1700ms;
-        constexpr auto pair_start_lead = 6500ms;
         constexpr auto pair_start_retry_delay = 1850ms;
         constexpr auto pair_commit_retry_delay = 1100ms;
         constexpr auto pair_start_grace = 650ms;
@@ -60,6 +59,17 @@ namespace SkyEmote
         std::chrono::milliseconds UtcMilliseconds()
         {
             return std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+        }
+
+        std::int64_t WindowsUtcMilliseconds()
+        {
+            FILETIME file_time{};
+            GetSystemTimeAsFileTime(&file_time);
+            ULARGE_INTEGER ticks{};
+            ticks.LowPart = file_time.dwLowDateTime;
+            ticks.HighPart = file_time.dwHighDateTime;
+            constexpr std::int64_t unix_epoch_file_time = 116444736000000000LL;
+            return (static_cast<std::int64_t>(ticks.QuadPart) - unix_epoch_file_time) / 10000;
         }
 
         std::optional<int> ReadPlayerHubRoundTripMs()
@@ -162,6 +172,9 @@ namespace SkyEmote
             PairReception receive;
             bool outbound{};
             Clock::time_point retry_at{};
+            Clock::time_point accepted_at{};
+            unsigned retries{};
+            bool estimated{};
             std::optional<PoseClip> clip;
             std::shared_ptr<const PoseClip> partner_clip;
             PlaybackOptions playback;
@@ -215,6 +228,8 @@ namespace SkyEmote
             }
             updated->popup = LiveInvitation(*updated) && PairInvitePopupsEnabled() && PairInviteShortcutsAvailable();
             updated->ticket = PublishInvitation(*updated, updated->popup);
+            if (exchange && exchange->paired && exchange->paired->estimated)
+                status += " Clocks may differ. Using estimated timing.";
             updated->status = std::move(status);
             SKSE::log::info("PlayerHub pair: {}", updated->status);
             view.store(std::move(updated));
@@ -491,9 +506,10 @@ namespace SkyEmote
             }
             tx.start = Clock::now();
             ++exchange->attempts;
-            SKSE::log::info("SkyEmote paired signal: clip={} kind={} calibration_ms={} payload_ms={}",
-                Definition(message.clip).name, static_cast<unsigned>(message.kind),
-                PairCalibrationTime.count(), PairPayloadTime.count());
+            SKSE::log::info("Pair timing sent: clip={} invite={} kind={} attempt={} stage={} start_tick={} utc_ms={} "
+                "calibration_ms={} payload_ms={}", Definition(message.clip).name, message.invitation,
+                static_cast<unsigned>(message.kind), exchange->attempts, static_cast<unsigned>(exchange->paired->stage),
+                message.start_tick, UtcMilliseconds().count(), PairCalibrationTime.count(), PairPayloadTime.count());
             return true;
         }
 
@@ -716,6 +732,7 @@ namespace SkyEmote
                         return;
                     }
                     pair.stage = PairStage::AwaitStart;
+                    pair.accepted_at = now;
                     pair.retry_at = now + pair_accept_retry_delay;
                     exchange->deadline = now + pair_response_window;
                     Status("Pair accepted. Waiting for the start time.");
@@ -724,17 +741,18 @@ namespace SkyEmote
                 pair.host = Anchor(player);
                 pair.message.kind = PairKind::Start;
                 const auto utc = UtcMilliseconds();
-                pair.message.start_tick = PairStartTick(utc + pair_start_lead);
-                pair.start = Clock::now() + pair_start_lead - utc % 10ms;
+                pair.message.start_tick = PairStartTick(utc + PairStartLead);
+                pair.start = Clock::now() + PairStartLead - utc % 10ms;
                 if (!SendPair(player, pair.message, now)) {
                     Finish(&player, "Could not send the paired start time.");
                     return;
                 }
+                SKSE::log::info("Pair timing proposal: invite={} utc_ms={} local_tick={} start_tick={} lead_ms={} windows_utc_ms={}",
+                    pair.message.invitation, utc.count(), PairStartTick(utc), pair.message.start_tick, PairStartLead.count(), WindowsUtcMilliseconds());
                 pair.stage = PairStage::AwaitReceipt;
                 pair.retry_at = now + pair_start_retry_delay;
                 exchange->deadline = *pair.start - PairBurstTime - 250ms;
                 Status("Start time sent. Waiting for confirmation.");
-                return;
                 return;
             }
             if (pair.stage == PairStage::Scheduled) {
@@ -769,23 +787,30 @@ namespace SkyEmote
                 return;
             }
             const auto message = ReceivePair(peer, pair.receive, now);
-            if (!message || message->clip != exchange->clip || message->invitation != pair.message.invitation ||
-                message->alternate_role != pair.message.alternate_role) {
-                if (pair.stage == PairStage::AwaitAccept && !exchange->tx && exchange->attempts == 1 &&
-                    now - exchange->started >= pair_invite_retry_delay && !pair.receive.marker.Calibrating(now) &&
-                    !SendPair(player, pair.message, now)) {
-                    Finish(&player, "Could not retry the paired invitation.");
-                } else if (!exchange->tx && pair.retry_at != Clock::time_point{} &&
-                    now >= pair.retry_at && !pair.receive.marker.Calibrating(now)) {
-                    pair.retry_at = {};
-                    const auto useful_until = pair.stage == PairStage::AwaitCommit ?
-                        *pair.start - PairBurstTime - 250ms : exchange->deadline;
-                    if (now + PairBurstTime + 250ms < useful_until && !SendPair(player, pair.message, now))
-                        SKSE::log::warn("Could not repeat paired packet at stage {}.", static_cast<unsigned>(pair.stage));
-                }
+            if (!message || !ExpectedReply(pair.message, *message)) {
+                if (exchange->tx || pair.retry_at == Clock::time_point{} || now < pair.retry_at ||
+                    pair.receive.marker.Calibrating(now)) return;
+                const auto useful_until = pair.stage == PairStage::AwaitCommit ?
+                    *pair.start - PairBurstTime - 250ms : exchange->deadline;
+                pair.retry_at = {};
+                if (now + PairBurstTime + 250ms >= useful_until) return;
+                ++pair.retries;
+                SKSE::log::info("Pair retry: invite={} stage={} retry={} remaining_ms={}", pair.message.invitation,
+                    static_cast<unsigned>(pair.stage), pair.retries,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(useful_until - now).count());
+                if (!SendPair(player, pair.message, now))
+                    SKSE::log::warn("Could not repeat paired packet at stage {}.", static_cast<unsigned>(pair.stage));
+                if (pair.retries < 2)
+                    pair.retry_at = now + (pair.stage == PairStage::AwaitAccept ? 4s : pair_start_retry_delay);
                 return;
             }
-            if (pair.stage == PairStage::AwaitAccept && message->kind == PairKind::Accept) {
+            pair.retries = 0;
+            pair.retry_at = {};
+            SKSE::log::info("Pair timing matched: invite={} kind={} stage={} tick={} utc_ms={} elapsed_ms={}",
+                message->invitation, static_cast<unsigned>(message->kind), static_cast<unsigned>(pair.stage),
+                message->start_tick, UtcMilliseconds().count(),
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - exchange->started).count());
+            if (pair.stage == PairStage::AwaitAccept) {
                 StopTransmission(&player);
                 if (!message->acceptance) {
                     Finish(&player, DeclineReason(message->start_tick));
@@ -797,16 +822,17 @@ namespace SkyEmote
                 }
                 pair.message = *message;
                 PreparePairedStart(player, pair, PairStage::HostPreparing, now);
+                return;
             }
-            if (message->acceptance != pair.message.acceptance) return;
-            if (pair.stage == PairStage::AwaitStart && message->kind == PairKind::Start) {
+            if (pair.stage == PairStage::AwaitStart) {
                 StopTransmission(&player);
-                const auto delay = PairStartDelay(message->start_tick, UtcMilliseconds());
+                const auto utc = UtcMilliseconds();
                 const auto local_now = Clock::now();
-                if (!delay || *delay < 2 * PairBurstTime + 650ms) {
-                    Finish(&player, "Pair canceled. Too little time remains to align before the shared start.");
-                    return;
-                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(local_now - pair.accepted_at);
+                const auto plan = PlanStart(message->start_tick, utc, elapsed);
+                SKSE::log::info("Pair timing received: invite={} start_tick={} utc_ms={} local_tick={} since_accept_ms={} "
+                    "remaining_ms={} chosen_ms={} estimated={} windows_utc_ms={}", message->invitation, message->start_tick,
+                    utc.count(), PairStartTick(utc), elapsed.count(), plan.raw.count(), plan.delay.count(), plan.estimated, WindowsUtcMilliseconds());
                 if (!CanPair(player)) {
                     Finish(&player, "Pair canceled. The invitee cannot play an emote in their current state.");
                     return;
@@ -820,7 +846,10 @@ namespace SkyEmote
                     return;
                 }
                 pair.message = *message;
-                pair.start = local_now + *delay;
+                pair.start = local_now + plan.delay;
+                pair.estimated = plan.estimated;
+                if (pair.estimated) RE::SendHUDMessage::ShowHUDMessage(
+                    "SkyEmote: Clocks may differ. Trying an approximate start. Sync both PCs for better timing.");
                 pair.guest = *target;
                 player.SetPosition(target->position, true);
                 player.SetHeading(target->heading);
@@ -829,8 +858,7 @@ namespace SkyEmote
                 pair.stage = PairStage::GuestAligning;
                 exchange->deadline = *pair.start - 2 * PairBurstTime - 250ms;
                 Status("Moved into position. Waiting for the character to settle.");
-            } else if (pair.stage == PairStage::AwaitReceipt && message->kind == PairKind::Receipt &&
-                message->start_tick == pair.message.start_tick) {
+            } else if (pair.stage == PairStage::AwaitReceipt) {
                 StopTransmission(&player);
                 // Mark the final confirmation so a repeated proposal cannot commit a guest.
                 pair.message.start_tick = PairCommitTick(pair.message.start_tick);
@@ -846,8 +874,7 @@ namespace SkyEmote
                 pair.retry_at = now + pair_commit_retry_delay;
                 exchange->deadline = *pair.start + pair_start_grace;
                 Status("Invitee ready. Hold position for the shared start time.");
-            } else if (pair.stage == PairStage::AwaitCommit && message->kind == PairKind::Start &&
-                message->start_tick == PairCommitTick(pair.message.start_tick)) {
+            } else if (pair.stage == PairStage::AwaitCommit) {
                 StopTransmission(&player);
                 pair.stage = PairStage::Scheduled;
                 pair.retry_at = {};
@@ -910,7 +937,8 @@ namespace SkyEmote
                 Finish(player, "Could not send the paired invitation.");
                 return;
             }
-            exchange->deadline = now + pair_invitation_window + pair_invite_retry_delay +
+            pair.retry_at = now + pair_invite_retry_delay;
+            exchange->deadline = now + pair_invitation_window + pair_invite_retry_delay + 4s +
                 pair_accept_retry_delay + 3 * PairBurstTime;
             const auto& candidate = Definition(clip);
             const auto role = PartNames(candidate)[!alternate];
