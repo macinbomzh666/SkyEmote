@@ -113,8 +113,28 @@ namespace
         }
         Check(static_cast<unsigned>(Clip::Feed) == 11 && static_cast<unsigned>(Clip::UnarmedFinisher) == 12,
             "Vanilla actions have stable paired IDs");
-        Check(!DecodePairMessage(EncodePairMessage({PairKind::Start, static_cast<Clip>(16), invite, accept, 0x1234})),
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Start, static_cast<Clip>(candidates.size()), invite, accept, 0x1234})),
             "An unassigned paired ID is rejected");
+        for (const bool alternate : {false, true}) {
+            for (const auto kind : {PairKind::Invite, PairKind::Accept, PairKind::Start, PairKind::Receipt}) {
+                for (const auto id : {PackBit, 0x1AC82B93U, 0x1FFFFFFFU}) {
+                    const PairMessage dance{kind, static_cast<Clip>(id), 0xFFFFFU, 0x78ABCU, 0, alternate};
+                    Check(DecodePairMessage(EncodePairMessage(dance)) == dance,
+                        "Optional dances preserve both roles through every handshake stage");
+                }
+            }
+        }
+        const auto packed = static_cast<Clip>(0x1C154B83U);
+        const auto tag = PairRecipientTag("Mira", 17, packed);
+        Check(tag && tag <= TokenMask(packed), "Packed invitation recipient tag overflows");
+        const PairMessage missing{PairKind::Accept, packed, 17, 0, static_cast<std::uint16_t>(PairDecline::MissingClip)};
+        Check(DecodePairMessage(EncodePairMessage(missing)) == missing, "Missing pack decline lost its ID");
+        Check(!DecodePairMessage(EncodePairMessage({PairKind::Invite, packed, 0x100000U, tag, 0})),
+            "Oversized exchange token changed the pack ID");
+        for (const auto single : {Clip::Hug, Clip::HighFive, Clip::FistBump}) {
+            Check(!DecodePairMessage(EncodePairMessage({PairKind::Invite, single, invite, accept, 0, true})),
+                "Invalid role requests cannot send an optional dance");
+        }
         // Both sides agree on the receiver even when the inviter swaps roles.
         for (const bool swap : {false, true}) {
             auto message = DecodePairMessage(EncodePairMessage(
@@ -128,7 +148,7 @@ namespace
         // All four finishers fit in the original four-bit selector.
         for (const auto& candidate : candidates) {
             for (const bool alternate : {false, true}) {
-                if (alternate && !candidate.other) continue;
+                if (alternate && candidate.other.empty()) continue;
                 const PairMessage offer{PairKind::Invite, candidate.code, invite, accept, 0, alternate};
                 Check(DecodePairMessage(EncodePairMessage(offer)) == offer, "Every role survives the wire");
                 if (IsFinisher(candidate.code)) {

@@ -43,13 +43,12 @@ namespace
         if (!SkyEmote::InstallDirectPoseHooks()) {
             SKSE::log::warn("Direct clip playback is unavailable on this runtime");
         }
-        SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
-        SkyEmote::LoadPairedClips(game / L"Data");
+        auto& catalogue = SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
+        SkyEmote::LoadPairedClips(game / L"Data", catalogue.errors);
         const auto old_directory = SKSE::log::log_directory();
         SkyEmote::LoadMenuFavorites(game / L"Data/SKSE/Plugins/SkyEmote.favorites.json",
             old_directory ? *old_directory / L"SkyEmote/favorites.json" : std::filesystem::path{});
         SkyEmote::LoadPackWarnings(game / L"Data");
-        const auto& catalogue = SkyEmote::GetPacks();
         for (const auto& error : catalogue.errors) {
             SKSE::log::warn("Pack {} [{}]: {}", error.file, error.location, error.reason);
         }

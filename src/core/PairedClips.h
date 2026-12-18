@@ -2,7 +2,11 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include "PoseClip.h"
+#include "Pack.h"
 #include <string>
 #include <string_view>
 
@@ -13,10 +17,17 @@ namespace SkyEmote::Pairing
         return is_inviter ? inviter_picked_alternate : !inviter_picked_alternate;
     }
 
-    enum class Clip {
+    enum class Clip : std::uint32_t {
         Hug, HighFive, FistBump, Flamenco, TogetherNow, DoTheTwist, HeartDote, Salsa, Tango, Waltz, Samba,
         Feed = 11, UnarmedFinisher = 12, OneHandedFinisher, TwoHandedFinisher, DualWieldFinisher
     };
+
+    inline constexpr float PairRadius = 600.0F;
+    inline constexpr unsigned PackBit = 0x10000000U;
+    constexpr bool IsPackClip(Clip clip)
+    {
+        return (static_cast<unsigned>(clip) & 0xF0000000U) == PackBit;
+    }
 
     constexpr bool IsFinisher(Clip clip)
     {
@@ -46,20 +57,22 @@ namespace SkyEmote::Pairing
     struct Candidate
     {
         Clip code;
-        const char* name;
-        const char* id;
-        const char* other;
+        std::string name;
+        std::string id;
+        std::string other;
         float right;
         float forward;
         float turn = 180.0F;
         bool loop = false;
         bool alternate_leads = false;
+        std::string pack = "playerhub-paired";
+        std::string pack_name = "PlayerHub";
     };
 
-    inline constexpr std::array candidates{
-        Candidate{Clip::Hug, "Hug", nullptr, nullptr, 0.0F, 52.0F},
-        Candidate{Clip::HighFive, "High Five", "high-five", nullptr, -16.0F, 110.0F},
-        Candidate{Clip::FistBump, "Fist Bump", "fist-bump", nullptr, 22.7F, 112.0F},
+    inline const std::array candidates{
+        Candidate{Clip::Hug, "Hug", {}, {}, 0.0F, 52.0F},
+        Candidate{Clip::HighFive, "High Five", "high-five", {}, -16.0F, 110.0F},
+        Candidate{Clip::FistBump, "Fist Bump", "fist-bump", {}, 22.7F, 112.0F},
         Candidate{Clip::Flamenco, "Flamenco", "flamenco-m", "flamenco-f", 0.0F, 120.0F, 180.0F, true},
         Candidate{Clip::TogetherNow, "Together Now!", "together-now-m", "together-now-f", -80.0F, 0.0F, 0.0F, true},
         Candidate{Clip::DoTheTwist, "Do the Twist", "do-the-twist-m", "do-the-twist-f", 0.0F, 92.0F, 180.0F, true},
@@ -76,12 +89,16 @@ namespace SkyEmote::Pairing
         Candidate{Clip::TwoHandedFinisher, "Two-Handed Overhead Crush", "two-handed-finisher", "two-handed-finisher-receiver", 0.0F, 90.72F},
         Candidate{Clip::DualWieldFinisher, "Dual-Blade Combo", "dual-wield-finisher", "dual-wield-finisher-receiver", 0.0F, 77.70F}
     };
-    static_assert([] {
-        for (std::size_t i = 0; i < candidates.size(); ++i) {
-            if (static_cast<std::size_t>(candidates[i].code) != i) return false;
-        }
-        return true;
-    }());
+
+    using Parts = std::array<std::shared_ptr<const PoseClip>, 2>;
+    struct PairedCatalogue
+    {
+        std::vector<Candidate> entries;
+        std::map<Clip, Parts> clips;
+    };
+
+    PairedCatalogue LoadPairedPacks(const std::filesystem::path& data, std::vector<PackError>& errors);
+
     constexpr bool UsesVanillaPair(Clip clip)
     {
         return clip == Clip::Feed || IsFinisher(clip);
@@ -91,9 +108,9 @@ namespace SkyEmote::Pairing
     {
         if (candidate.code == Clip::Feed) return {"Feeder", "Partner"};
         if (IsFinisher(candidate.code)) return {"Performer", "Receiver"};
-        if (!candidate.other) return {"", ""};
+        if (candidate.other.empty()) return {"", ""};
         if (candidate.alternate_leads) return {"Follower", "Leader"};
-        if (candidate.loop) return {"Leader", "Follower"};
+        if (candidate.loop || IsPackClip(candidate.code)) return {"Leader", "Follower"};
         return {"Love Heart", "Dote"};
     }
 
@@ -103,6 +120,7 @@ namespace SkyEmote::Pairing
         std::string question = "Join ";
         question += peer;
         question += " for ";
+        if (IsPackClip(candidate.code)) question += candidate.pack_name + " / ";
         question += candidate.name;
         if (*role) {
             question += " as ";

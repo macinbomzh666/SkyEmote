@@ -167,6 +167,6 @@ namespace SkyEmote
     // Locations are JSON pointers, or a byte offset for JSON syntax errors.
     std::expected<Pack, PackError> ParsePack(std::string_view file, std::string_view text);
     PackCatalogue LoadPacks(const std::filesystem::path& directory);
-    void ReloadPacks(const std::filesystem::path& directory);
+    PackCatalogue& ReloadPacks(const std::filesystem::path& directory);
     const PackCatalogue& GetPacks();
 }

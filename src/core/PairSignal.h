@@ -102,7 +102,12 @@ namespace SkyEmote::Pairing
     inline constexpr auto PairCalibrationTime = PoseMarker::calibrationTime;
     inline constexpr auto PairPayloadTime = std::chrono::milliseconds{420};
     inline constexpr auto PairBurstTime = PairCalibrationTime + PairPayloadTime;
-    std::uint32_t PairRecipientTag(std::string_view name, std::uint32_t invitation);
+    constexpr std::uint32_t TokenMask(Clip clip)
+    {
+        return IsPackClip(clip) ? 0xFFFFFU : 0xFFFFFFFFU;
+    }
+
+    std::uint32_t PairRecipientTag(std::string_view name, std::uint32_t invitation, Clip clip = Clip::Hug);
     LoadPose EncodePairMessage(const PairMessage& message);
     std::optional<PairMessage> DecodePairMessage(const LoadPose& pose);
     constexpr std::uint16_t PairCommitTick(std::uint16_t start_tick)

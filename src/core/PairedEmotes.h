@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <filesystem>
+#include "Pack.h"
 
 namespace SkyEmote
 {
-    void LoadPairedClips(const std::filesystem::path& data);
+    void LoadPairedClips(const std::filesystem::path& data, std::vector<PackError>& errors);
     void SetPairingReady(bool ready);
     void QueuePairingUpdate();
     void CancelPairing();

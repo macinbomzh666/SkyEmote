@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Pack.h"
+#include "PairedClips.h"
 
 #include <chrono>
 #include <fstream>
@@ -45,11 +46,75 @@ namespace
             Check(!file.fail(), "Cannot write test manifest");
         }
     };
+
+    std::string Role(float seconds, float x)
+    {
+        std::string bytes = "SEP1";
+        const auto write = [&](const auto& value) {
+            bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        };
+        write(1U);
+        write(2U);
+        write(seconds);
+        write(std::uint8_t{3});
+        write(1U);
+        bytes += "COM";
+        write(SkyEmote::PoseSample{{x, 0, 0}, {0, 0, 0, 1}});
+        return bytes;
+    }
+
+    void CheckPairedPacks()
+    {
+        using namespace SkyEmote::Pairing;
+        Directory data;
+        std::vector<SkyEmote::PackError> errors;
+        const auto load = [&] {
+            errors.clear();
+            return LoadPairedPacks(data.path, errors);
+        };
+        Check(load().entries.empty() && errors.empty(), "Paired packs are optional");
+        const std::filesystem::path folder = "SKSE/Plugins/SkyEmote/PairedPacks";
+        std::filesystem::create_directories(data.path / folder);
+        std::filesystem::create_directories(data.path / "SKSE/Plugins/SkyEmote/Clips/demo");
+        auto doc = nlohmann::json::parse(R"({
+            "schema":1,"id":"demo","name":"Demo","dances":[
+            {"id":"swing","name":"Swing","leader":"lead","follower":"follow",
+             "right":-12,"forward":60,"turn":120,"loop":false}]})");
+        data.Write(folder / "a.json", doc.dump());
+        const auto follower = SkyEmote::ClipPath("demo", "follow");
+        data.Write(SkyEmote::ClipPath("demo", "lead"), Role(2, 0));
+        Check(load().entries.empty() && errors.size() == 1, "Missing second role accepted");
+        data.Write(follower, Role(3, 1));
+        Check(load().entries.empty() && errors.size() == 1, "Mismatched paired timing accepted");
+        data.Write(follower, Role(2, 1));
+        const auto valid = load();
+        Check(valid.entries.size() == 1 && errors.empty(), "Valid pair failed to load");
+        const auto& entry = valid.entries.front();
+        Check(IsPackClip(entry.code) && !entry.loop && entry.right == -12 && entry.turn == 120 &&
+            Invitation("Mira", entry, true) == "Join Mira for Demo / Swing as Follower?",
+            "One-shot pair lost its formation or role");
+
+        // Translation and file order are local. The partner must have the same motion.
+        doc["name"] = "Other label";
+        data.Write(folder / "a.json", doc.dump());
+        data.Write(folder / "0.json", "{");
+        Check(load().entries.at(0).code == entry.code && errors.size() == 1, "Local labels changed the paired ID");
+        data.Write(follower, Role(2, 2));
+        Check(load().entries.at(0).code != entry.code, "Changed follower stream kept a stale paired ID");
+        data.Write(folder / "0.json", doc.dump());
+        Check(load().entries.empty() && errors.size() == 2, "Duplicate paired packs accepted");
+        doc["id"] = "other";
+        doc["dances"][0]["leader"] = "../lead";
+        data.Write(folder / "0.json", doc.dump());
+        Check(load().entries.size() == 1 && errors.size() == 1 && errors[0].location == "/dances/0/leader",
+            "Unsafe paired path or missing error location");
+    }
 }
 
 int main(int argc, char** argv)
 {
     try {
+        CheckPairedPacks();
         Check(argc == 2, "Expected bundled manifest path");
         std::ifstream input(argv[1], std::ios::binary);
         Check(input.is_open(), "Cannot read bundled manifest");

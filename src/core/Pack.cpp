@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Pack.h"
+#include "PairedClips.h"
+
 
 #include <algorithm>
 #include <array>
@@ -374,7 +376,8 @@ namespace SkyEmote
         return {};
     }
 
-    std::expected<Pack, PackError> ParsePack(std::string_view file, std::string_view text)
+    template <class T>
+    static std::expected<T, PackError> ParseManifest(std::string_view file, std::string_view text, auto parse)
     {
         try {
             // Track keys separately for each open object so duplicate keys are reported
@@ -397,6 +400,20 @@ namespace SkyEmote
                 return true;
             });
 
+            return parse(json);
+        } catch (const Invalid& error) {
+            return std::unexpected(PackError{std::string(file), error.location, error.reason});
+        } catch (const Json::parse_error& error) {
+            return std::unexpected(PackError{std::string(file), "byte " + std::to_string(error.byte),
+                "Invalid JSON syntax or UTF-8"});
+        } catch (const Json::out_of_range&) {
+            return std::unexpected(PackError{std::string(file), "", "JSON number is outside the supported range"});
+        }
+    }
+
+    std::expected<Pack, PackError> ParsePack(std::string_view file, std::string_view text)
+    {
+        return ParseManifest<Pack>(file, text, [](const Json& json) {
             Fields(json, "", {"schema", "id", "name", "categories"}, {"aliases", "required_files", "graph"});
             Require(json["schema"].is_number() && (json["schema"] == 1 || json["schema"] == 2 || json["schema"] == 3),
                 "/schema", "Unsupported schema version. Expected 1, 2 or 3");
@@ -496,14 +513,7 @@ namespace SkyEmote
                 }
             }
             return pack;
-        } catch (const Invalid& error) {
-            return std::unexpected(PackError{std::string(file), error.location, error.reason});
-        } catch (const Json::parse_error& error) {
-            return std::unexpected(PackError{std::string(file), "byte " + std::to_string(error.byte),
-                "Invalid JSON syntax or UTF-8"});
-        } catch (const Json::out_of_range&) {
-            return std::unexpected(PackError{std::string(file), "", "JSON number is outside the supported range"});
-        }
+        });
     }
 
     std::vector<std::string> CheckPackFiles(const Pack& pack, const std::filesystem::path& data)
@@ -529,19 +539,21 @@ namespace SkyEmote
             ". Deploy this pack, regenerate behaviors and restart Skyrim. Local playback remains available.";
     }
 
-    PackCatalogue LoadPacks(const std::filesystem::path& directory)
+    template <class T>
+    static std::vector<T> LoadManifests(const std::filesystem::path& directory,
+        std::vector<PackError>& errors, auto parse, bool optional = false)
     {
-        // A failure in one file should leave unrelated valid packs available.
-        PackCatalogue catalogue;
+        std::vector<T> packs;
         const auto error = [&](const std::filesystem::path& file, std::string reason) {
-            catalogue.errors.push_back({FileName(file), "", std::move(reason)});
+            errors.push_back({FileName(file), "", std::move(reason)});
         };
         // Directory failures return an error instead of an incomplete catalogue.
         std::error_code ec;
         std::filesystem::directory_iterator entry(directory, ec), end;
+        if (optional && ec == std::errc::no_such_file_or_directory) return {};
         if (ec) {
             error(directory, "Cannot open pack directory");
-            return catalogue;
+            return packs;
         }
         std::vector<std::filesystem::path> files;
         for (; entry != end; entry.increment(ec)) {
@@ -563,12 +575,12 @@ namespace SkyEmote
         }
         if (ec) {
             error(directory, "Cannot finish reading pack directory");
-            return catalogue;
+            return packs;
         }
         // Sort filenames so filesystem enumeration order cannot rearrange the menu.
         std::sort(files.begin(), files.end());
 
-        std::vector<std::pair<std::string, Pack>> parsed;
+        std::vector<std::pair<std::string, T>> parsed;
         std::unordered_map<std::string, std::size_t> counts;
         for (const auto& file : files) {
             std::ifstream input(file, std::ios::binary);
@@ -585,9 +597,9 @@ namespace SkyEmote
                 error(file, "Cannot read pack file");
                 continue;
             }
-            auto result = ParsePack(FileName(file), text);
+            auto result = parse(FileName(file), text);
             if (!result) {
-                catalogue.errors.push_back(std::move(result.error()));
+                errors.push_back(std::move(result.error()));
                 continue;
             }
             ++counts[result->id];
@@ -597,17 +609,142 @@ namespace SkyEmote
         // would make saved favorites depend on which conflicting pack happened to win.
         for (auto& [file, pack] : parsed) {
             if (counts.at(pack.id) > 1) {
-                catalogue.errors.push_back({file, "/id", "Duplicate pack ID: " + pack.id});
+                errors.push_back({file, "/id", "Duplicate pack ID: " + pack.id});
             } else {
-                catalogue.packs.push_back(std::move(pack));
+                packs.push_back(std::move(pack));
             }
         }
+        return packs;
+    }
+
+    PackCatalogue LoadPacks(const std::filesystem::path& directory)
+    {
+        PackCatalogue catalogue;
+        catalogue.packs = LoadManifests<Pack>(directory, catalogue.errors, ParsePack);
         return catalogue;
     }
 
-    void ReloadPacks(const std::filesystem::path& directory)
+    namespace
+    {
+        using namespace Pairing;
+
+        struct DancePack
+        {
+            std::string id;
+            std::string file;
+            std::vector<std::pair<std::string, Candidate>> dances;
+        };
+
+        auto ParseDances(std::string_view file, std::string_view text)
+        {
+            return ParseManifest<DancePack>(file, text, [&](const Json& json) {
+                Fields(json, "", {"schema", "id", "name", "dances"});
+                Require(json["schema"] == 1, "/schema", "Expected paired schema 1");
+                Ids packs, dances;
+                DancePack pack{Id(json["id"], "/id", packs), std::string(file), {}};
+                Require(pack.id != "playerhub-paired" && pack.id.back() != '.', "/id", "Reserved pack folder");
+                const auto name = Text(json["name"], "/name", true);
+                const auto& list = Array(json["dances"], "/dances");
+                for (std::size_t i = 0; i < list.size(); ++i) {
+                    const auto path = "/dances/" + std::to_string(i);
+                    const auto& item = list[i];
+                    Fields(item, path, {"id", "name", "leader", "follower", "right", "forward", "turn", "loop"});
+                    const auto number = [&](const std::string& key) {
+                        Require(item[key].is_number(), path + "/" + key, "Expected a number");
+                        const auto value = item[key].get<float>();
+                        Require(std::isfinite(value), path + "/" + key, "Expected a finite number");
+                        return value;
+                    };
+                    Require(item["loop"].is_boolean(), path + "/loop", "Expected true or false");
+                    const auto right = number("right");
+                    const auto forward = number("forward");
+                    Require(std::hypot(right, forward) <= PairRadius, path, "Formation exceeds pairing range");
+                    Ids roles;
+                    auto id = Id(item["id"], path + "/id", dances);
+                    Candidate candidate{Clip{}, Text(item["name"], path + "/name", true),
+                        Id(item["leader"], path + "/leader", roles), Id(item["follower"], path + "/follower", roles),
+                        right, forward, std::remainder(number("turn"), 360.0F), item["loop"].get<bool>(), false, pack.id, name};
+                    pack.dances.emplace_back(std::move(id), std::move(candidate));
+                }
+                return pack;
+            });
+        }
+
+        // Hash the authored formation and both streams, independent of file order and translated labels.
+        Clip DanceCode(const Candidate& dance, std::string_view id, const Parts& parts)
+        {
+            std::uint32_t hash = 2166136261U;
+            const auto add = [&](std::string_view bytes) {
+                for (const auto byte : bytes) hash = (hash ^ static_cast<unsigned char>(byte)) * 16777619U;
+                hash *= 16777619U;
+            };
+            const auto number = [&](auto value) {
+                add({reinterpret_cast<const char*>(&value), sizeof(value)});
+            };
+            add(dance.pack);
+            add(id);
+            number(dance.right);
+            number(dance.forward);
+            number(dance.turn);
+            number(dance.loop);
+            for (const auto& clip : parts) {
+                number(clip->frames);
+                number(clip->seconds);
+                for (const auto& track : clip->tracks) {
+                    add(track.bone);
+                    add({reinterpret_cast<const char*>(track.samples.data()), track.samples.size() * sizeof(PoseSample)});
+                }
+            }
+            return static_cast<Clip>(PackBit | (hash & (PackBit - 1U)));
+        }
+    }
+
+    Pairing::PairedCatalogue Pairing::LoadPairedPacks(const std::filesystem::path& data, std::vector<PackError>& errors)
+    {
+        PairedCatalogue result;
+        const auto load = [&](Candidate candidate, const std::string& file, std::string_view id) {
+            Parts parts;
+            const auto fail = [&](std::string reason) {
+                errors.push_back({file, candidate.name, std::move(reason)});
+            };
+            for (unsigned role = 0; role < 2; ++role) {
+                const auto& stem = role ? candidate.other : candidate.id;
+                if (stem.empty()) continue;
+                const auto path = ClipPath(candidate.pack, stem);
+                std::ifstream input(data / path, std::ios::binary);
+                if (!input) {
+                    if (!file.empty()) fail("Missing paired clip " + path);
+                    return;
+                }
+                auto clip = ReadPoseClip(input);
+                if (!clip) return fail(path + ": " + clip.error());
+                parts[role] = std::make_shared<const PoseClip>(std::move(*clip));
+            }
+            if (!parts[0]) return;
+            if ((!file.empty() || candidate.loop || UsesVanillaPair(candidate.code)) &&
+                (parts[0]->frames != parts[1]->frames || parts[0]->seconds != parts[1]->seconds)) {
+                return fail("Paired tracks have different timing");
+            }
+            if (!file.empty()) candidate.code = DanceCode(candidate, id, parts);
+            if (!result.clips.emplace(candidate.code, std::move(parts)).second) {
+                result.clips.at(candidate.code) = {};
+                return fail("Conflicting paired clip IDs. Both dances disabled");
+            }
+            result.entries.push_back(std::move(candidate));
+        };
+        for (const auto& entry : candidates) load(entry, {}, {});
+        const auto folder = data / L"SKSE/Plugins/SkyEmote/PairedPacks";
+        for (const auto& pack : LoadManifests<DancePack>(folder, errors, ParseDances, true)) {
+            for (const auto& [id, entry] : pack.dances) load(entry, pack.file, id);
+        }
+        std::erase_if(result.entries, [&](const Candidate& entry) { return !result.clips.at(entry.code)[0]; });
+        return result;
+    }
+
+    PackCatalogue& ReloadPacks(const std::filesystem::path& directory)
     {
         loadedPacks = LoadPacks(directory);
+        return loadedPacks;
     }
 
     const PackCatalogue& GetPacks()

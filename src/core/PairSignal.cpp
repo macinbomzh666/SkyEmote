@@ -26,7 +26,8 @@ namespace SkyEmote::Pairing
         constexpr unsigned rotation_levels = 26;
         using PairBytes = std::array<std::uint8_t, 13>;
         constexpr unsigned pair_signature = 0x80U;
-        // Keep relative-time builds from interpreting the UTC packet or acknowledging it.
+        // Keep the original framing only for the deprecated 1.5.2 built-ins.
+        constexpr unsigned pack_checksum_version = 0xC276U;
         constexpr unsigned pair_checksum_version = 0x916BU;
         std::uint8_t EncodeRotation(unsigned digit)
         {
@@ -69,19 +70,28 @@ namespace SkyEmote::Pairing
 
         std::optional<PairMessage> ReadPairBytes(const PairBytes& bytes, std::uint8_t translation)
         {
-            static_assert(candidates.size() <= 16);
-            const auto clip = bytes[0] & 15U;
+            const bool packed = (bytes[0] & pair_signature) == 0;
+            const auto crc = (static_cast<unsigned>(bytes[11]) << 8U) | bytes[12];
+            if (translation != Unreadable && translation != (crc & 7U)) return {};
+            const auto version = Checksum(std::span(bytes).first<11>()) ^ crc;
+            if (version != (packed ? pack_checksum_version : pair_checksum_version)) return {};
             const bool alternate = (bytes[0] & 0x40U) != 0;
-            if ((bytes[0] & 0x80U) != pair_signature || clip >= candidates.size() ||
-                (alternate && clip < static_cast<unsigned>(Clip::Flamenco))) return {};
-            const auto crc = (Checksum(std::span(bytes).first<11>()) ^ pair_checksum_version);
-            if (crc != ((static_cast<unsigned>(bytes[11]) << 8U) | bytes[12]) || (translation != Unreadable && translation != (crc & 7U))) return {};
             std::uint32_t invite = 0;
             std::uint32_t accept = 0;
             for (unsigned i = 0; i < 4; ++i) {
                 invite = (invite << 8U) | bytes[1 + i];
                 accept = (accept << 8U) | bytes[5 + i];
             }
+            // The pack header carries four ID bits. Each token contributes
+            // twelve more, leaving two independent 20-bit exchange fields.
+            unsigned id = bytes[0] & 15U;
+            if (packed) {
+                id |= PackBit | ((invite >> 20U) << 4U) | ((accept >> 20U) << 16U);
+                invite &= 0xFFFFFU;
+                accept &= 0xFFFFFU;
+            }
+            const auto clip = static_cast<Clip>(id);
+            if (alternate && clip < Clip::Flamenco) return {};
             const auto kind = static_cast<PairKind>((bytes[0] >> 4U) & 3U);
             const auto tick = static_cast<std::uint16_t>((bytes[9] << 8U) | bytes[10]);
             // The tick field carries a reason only on a declined acceptance.
@@ -89,11 +99,11 @@ namespace SkyEmote::Pairing
             if (kind == PairKind::Invite && tick != 0) return {};
             if (kind == PairKind::Accept &&
                 (accept ? tick != 0 : tick > static_cast<std::uint16_t>(PairDecline::MissingClip))) return {};
-            return PairMessage{kind, static_cast<Clip>(clip), invite, accept, tick, alternate};
+            return PairMessage{kind, clip, invite, accept, tick, alternate};
         }
     }
 
-    std::uint32_t PairRecipientTag(std::string_view name, std::uint32_t invitation)
+    std::uint32_t PairRecipientTag(std::string_view name, std::uint32_t invitation, Clip clip)
     {
         if (name.empty() || !invitation) return 0;
         auto hash = 2166136261U ^ invitation;
@@ -101,6 +111,7 @@ namespace SkyEmote::Pairing
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
             hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
         }
+        hash &= TokenMask(clip);
         return hash ? hash : 1U;
     }
 
@@ -109,15 +120,26 @@ namespace SkyEmote::Pairing
         PairBytes bytes{};
         const auto clip = static_cast<unsigned>(message.clip);
         const auto kind = static_cast<unsigned>(message.kind);
-        if (clip >= candidates.size() || kind > 3U) return {};
-        bytes[0] = static_cast<std::uint8_t>(pair_signature | (message.alternate_role ? 0x40U : 0U) | (kind << 4U) | clip);
+        const bool packed = IsPackClip(message.clip);
+        if ((!packed && clip >= candidates.size()) || kind > 3U ||
+            ((message.invitation | message.acceptance) & ~TokenMask(message.clip)) ||
+            (message.alternate_role && message.clip < Clip::Flamenco)) return {};
+        const auto selector = (clip & 15U) | (message.alternate_role ? 0x40U : 0U);
+        bytes[0] = static_cast<std::uint8_t>((packed ? 0U : pair_signature) | (kind << 4U) | selector);
+        auto invite = message.invitation;
+        auto accept = message.acceptance;
+        if (packed) {
+            invite |= ((clip >> 4U) & 0xFFFU) << 20U;
+            accept |= ((clip >> 16U) & 0xFFFU) << 20U;
+        }
         for (unsigned i = 0; i < 4; ++i) {
-            bytes[1 + i] = static_cast<std::uint8_t>(message.invitation >> (24U - i * 8U));
-            bytes[5 + i] = static_cast<std::uint8_t>(message.acceptance >> (24U - i * 8U));
+            bytes[1 + i] = static_cast<std::uint8_t>(invite >> (24U - i * 8U));
+            bytes[5 + i] = static_cast<std::uint8_t>(accept >> (24U - i * 8U));
         }
         bytes[9] = static_cast<std::uint8_t>(message.start_tick >> 8U);
         bytes[10] = static_cast<std::uint8_t>(message.start_tick);
-        const auto crc = (Checksum(std::span(bytes).first<11>()) ^ pair_checksum_version);
+        const auto version = packed ? pack_checksum_version : pair_checksum_version;
+        const auto crc = Checksum(std::span(bytes).first<11>()) ^ version;
         bytes[11] = static_cast<std::uint8_t>(crc >> 8U);
         bytes[12] = static_cast<std::uint8_t>(crc);
 

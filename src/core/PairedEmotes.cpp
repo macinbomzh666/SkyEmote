@@ -36,7 +36,6 @@ namespace SkyEmote
         using Keyframe = RE::BSFaceGenKeyframeMultiple;
         using InviteKey = RE::BSKeyboardDevice::Key;
         using PlayerMods::InvitationPrompt;
-        constexpr float radius = 600.0F;
         constexpr auto pair_invitation_window = 25s;
         constexpr auto pair_response_window = 7s;
         constexpr auto pair_invite_retry_delay = 1250ms;
@@ -48,14 +47,14 @@ namespace SkyEmote
         constexpr auto stance_wait = 4s;
         constexpr auto staged_placement_settle = 350ms;
 
-        using Parts = std::array<std::shared_ptr<const PoseClip>, 2>;
-        std::array<Parts, candidates.size()> clips{};
+        PairedCatalogue paired;
         std::filesystem::path playerhub_ini;
 
-        bool HasParts(const Candidate& candidate)
+        const Candidate& Definition(Clip code)
         {
-            const auto& parts = clips[static_cast<unsigned>(candidate.code)];
-            return parts[0] && (!candidate.other || parts[1]);
+            const auto found = std::ranges::find(paired.entries, code, &Candidate::code);
+            static const Candidate missing{Clip::Hug, "Unavailable paired emote", {}, {}, 0, 0};
+            return found != paired.entries.end() ? *found : missing;
         }
 
         std::chrono::milliseconds UtcMilliseconds()
@@ -206,7 +205,7 @@ namespace SkyEmote
             updated->invitation = 0;
             if (exchange && exchange->paired && exchange->paired->stage == PairStage::Offered) {
                 auto peer = exchange->peer.get();
-                const auto& candidate = candidates[static_cast<unsigned>(exchange->clip)];
+                const auto& candidate = Definition(exchange->clip);
                 const auto& message = exchange->paired->message;
                 const auto* label = peer ? peer->GetDisplayFullName() : nullptr;
                 updated->prompt = Invitation(label && *label ? label : "a nearby player", candidate,
@@ -236,7 +235,7 @@ namespace SkyEmote
             if (const auto& pair = exchange->paired) {
                 SKSE::log::info("Paired result: clip={} inviter={} stage={} attempts={} elapsed_ms={} "
                     "calibrations={} payload_samples={} decoded_samples={}",
-                    candidates[static_cast<unsigned>(exchange->clip)].name, pair->outbound,
+                    Definition(exchange->clip).name, pair->outbound,
                     static_cast<unsigned>(pair->stage), exchange->attempts, elapsed.count(),
                     pair->receive.calibration_count, pair->receive.payload_samples, pair->receive.decoded_samples);
             }
@@ -267,7 +266,7 @@ namespace SkyEmote
             return &actor != &player && actor.IsDynamicForm() && base && base->IsDynamicForm() &&
                 actor.IsActivationBlocked() && actor.Is3DLoaded() && !actor.IsDead() &&
                 actor.GetParentCell() == player.GetParentCell() &&
-                (actor.GetPosition() - player.GetPosition()).SqrLength() <= radius * radius;
+                (actor.GetPosition() - player.GetPosition()).SqrLength() <= PairRadius * PairRadius;
         }
 
         void ScanPeers(RE::PlayerCharacter& player)
@@ -275,7 +274,7 @@ namespace SkyEmote
             auto updated = std::make_shared<View>(*view.load());
             updated->peers.clear();
             if (auto* cell = player.GetParentCell()) {
-                cell->ForEachReferenceInRange(player.GetPosition(), radius, [&](RE::TESObjectREFR* reference) {
+                cell->ForEachReferenceInRange(player.GetPosition(), PairRadius, [&](RE::TESObjectREFR* reference) {
                     auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
                     if (actor && LikelyPeer(*actor, player)) {
                         const auto* name = actor->GetDisplayFullName();
@@ -309,10 +308,10 @@ namespace SkyEmote
                 !player->IsInRagdollState() && GetPoseEditorState() == PoseEditorState::Closed;
         }
 
-        std::uint32_t NewPairToken()
+        std::uint32_t NewPairToken(Clip clip)
         {
             try {
-                return static_cast<std::uint32_t>(std::random_device{}());
+                return static_cast<std::uint32_t>(std::random_device{}()) & TokenMask(clip);
             } catch (const std::exception& error) {
                 SKSE::log::warn("SkyEmote pair randomness unavailable: {}", error.what());
                 return 0;
@@ -368,7 +367,7 @@ namespace SkyEmote
 
         PairAnchor GuestTarget(const PairedRun& pair)
         {
-            const auto& def = candidates[static_cast<unsigned>(pair.message.clip)];
+            const auto& def = Definition(pair.message.clip);
             const auto& host = pair.host;
             auto right = def.right;
             auto forward = def.forward;
@@ -443,23 +442,23 @@ namespace SkyEmote
             switch (static_cast<PairDecline>(reason)) {
             case PairDecline::Unavailable: return "The invitee could not play an emote in their current state.";
             case PairDecline::InviterMoved: return "The inviter moved before the invitee accepted.";
-            case PairDecline::MissingClip: return "The paired animation is unavailable on the invitee's PC.";
+            case PairDecline::MissingClip: return "The invitee needs the same paired emote pack and version.";
             default: return "The invitee declined the invitation.";
             }
         }
 
         bool PreparePairClip(PairedRun& pair)
         {
-            const auto index = static_cast<unsigned>(exchange->clip);
-            const auto& candidate = candidates[index];
-            if (!HasParts(candidate)) return false;
-            const bool alternate = candidate.other && PlaysAlternatePart(pair.message.alternate_role, pair.outbound);
-            const auto* id = alternate ? candidate.other : candidate.id;
-            pair.clip = *clips[index][alternate];
-            pair.partner_clip = clips[index][candidate.other && !alternate];
+            const auto& candidate = Definition(exchange->clip);
+            const auto found = paired.clips.find(exchange->clip);
+            if (found == paired.clips.end() || !found->second[0]) return false;
+            const bool alternate = !candidate.other.empty() && PlaysAlternatePart(pair.message.alternate_role, pair.outbound);
+            const auto& id = alternate ? candidate.other : candidate.id;
+            pair.clip = *found->second[alternate];
+            pair.partner_clip = found->second[!candidate.other.empty() && !alternate];
             pair.playback.clip = id;
             pair.playback.mode = candidate.loop ? PlaybackMode::Loop : PlaybackMode::Once;
-            if (!candidate.loop && !UsesVanillaPair(candidate.code)) {
+            if (!candidate.loop && !IsPackClip(candidate.code) && !UsesVanillaPair(candidate.code)) {
                 const bool heart_dote = candidate.code == Clip::HeartDote;
                 FacePose face;
                 face.mood = FaceMood{Keyframe::MoodHappy - Keyframe::MoodNeutral, heart_dote ? .69F : .8F};
@@ -493,7 +492,7 @@ namespace SkyEmote
             tx.start = Clock::now();
             ++exchange->attempts;
             SKSE::log::info("SkyEmote paired signal: clip={} kind={} calibration_ms={} payload_ms={}",
-                candidates[static_cast<unsigned>(message.clip)].name, static_cast<unsigned>(message.kind),
+                Definition(message.clip).name, static_cast<unsigned>(message.kind),
                 PairCalibrationTime.count(), PairPayloadTime.count());
             return true;
         }
@@ -549,14 +548,26 @@ namespace SkyEmote
                 auto& capture = incoming[entry.ID()];
                 const auto message = ReceivePair(*peer, capture.receive, now);
                 if (!message || message->kind != PairKind::Invite || message->invitation == capture.last_invite ||
-                    message->acceptance != PairRecipientTag(local_name, message->invitation)) continue;
+                    message->acceptance != PairRecipientTag(local_name, message->invitation, message->clip)) continue;
                 capture.last_invite = message->invitation;
                 exchange.emplace(Exchange{entry.handle, message->clip, now + pair_invitation_window, now});
                 auto& pair = exchange->paired.emplace(PairedRun{PairStage::Offered});
                 pair.message = *message;
                 active.store(true);
+                if (Definition(message->clip).id.empty()) {
+                    pair.stage = PairStage::Rejecting;
+                    pair.message.kind = PairKind::Accept;
+                    pair.message.acceptance = 0;
+                    pair.message.start_tick = static_cast<std::uint16_t>(PairDecline::MissingClip);
+                    if (PlaybackOwnsPose() || !SendPair(player, pair.message, now)) {
+                        Finish(&player, "This invitation requires a missing or different paired pack.");
+                    } else {
+                        Status("This invitation requires a missing or different paired pack.");
+                    }
+                    return;
+                }
                 SKSE::log::info("SkyEmote invite display: popups={} menu_open={}", PairInvitePopupsEnabled(), IsMenuOpen());
-                Status(std::format("Paired {} invitation received.", candidates[static_cast<unsigned>(message->clip)].name));
+                Status(std::format("Paired {} invitation received.", Definition(message->clip).name));
                 return;
             }
         }
@@ -574,7 +585,7 @@ namespace SkyEmote
             }
             auto reason = PairDecline::Declined;
             if (accept) {
-                SKSE::log::info("Accept pressed for paired {}.", candidates[static_cast<unsigned>(exchange->clip)].name);
+                SKSE::log::info("Accept pressed for paired {}.", Definition(exchange->clip).name);
                 if (!CanPair(*player) ||
                     (UsesVanillaPair(exchange->clip) && PlayerMovementRequested())) reason = PairDecline::Unavailable;
                 else if (!PreparePairClip(pair)) reason = PairDecline::MissingClip;
@@ -587,7 +598,7 @@ namespace SkyEmote
                 }
                 InterruptPlayback();
             }
-            pair.message.acceptance = accept ? NewPairToken() : 0;
+            pair.message.acceptance = accept ? NewPairToken(exchange->clip) : 0;
             pair.message.kind = PairKind::Accept;
             pair.message.start_tick = static_cast<std::uint16_t>(reason);
             const auto now = Clock::now();
@@ -628,7 +639,7 @@ namespace SkyEmote
 
         void BeginPairedPlayback(RE::PlayerCharacter& player, RE::Actor& peer, PairedRun& pair, Clock::time_point now)
         {
-            const auto& candidate = candidates[static_cast<unsigned>(exchange->clip)];
+            const auto& candidate = Definition(exchange->clip);
             if (!CanPair(player) || !PairedStanceReady(player, pair.draw) || (pair.outbound && !NearAnchor(player, pair.host)) ||
                 (!pair.outbound && UsesVanillaPair(candidate.code) &&
                     (!NearAnchor(player, pair.guest) || !NearAnchor(peer, pair.host))) ||
@@ -872,7 +883,7 @@ namespace SkyEmote
             const auto listed = view.load();
             if (exchange) return;
             const auto selected = std::ranges::find(listed->peers, handle, &Peer::ID);
-            if (!CanSignal(player) || !HasParts(candidates[static_cast<unsigned>(clip)]) || selected == listed->peers.end()) {
+            if (!CanSignal(player) || !paired.clips.contains(clip) || selected == listed->peers.end()) {
                 Status("Paired emote unavailable. Stand near the selected peer with the pose editor closed.");
                 return;
             }
@@ -887,8 +898,8 @@ namespace SkyEmote
             active.store(true);
             auto& pair = exchange->paired.emplace(PairedRun{PairStage::AwaitAccept});
             pair.outbound = true;
-            const auto token = NewPairToken();
-            pair.message = {PairKind::Invite, clip, token, PairRecipientTag(selected->name, token), 0, alternate};
+            const auto token = NewPairToken(clip);
+            pair.message = {PairKind::Invite, clip, token, PairRecipientTag(selected->name, token, clip), 0, alternate};
             if (!CanPair(*player) || (UsesVanillaPair(clip) && PlayerMovementRequested()) ||
                 !PreparePairClip(pair)) {
                 Finish(player, "Pair unavailable. Stand still on level ground near the peer.");
@@ -901,7 +912,7 @@ namespace SkyEmote
             }
             exchange->deadline = now + pair_invitation_window + pair_invite_retry_delay +
                 pair_accept_retry_delay + 3 * PairBurstTime;
-            const auto& candidate = candidates[static_cast<unsigned>(clip)];
+            const auto& candidate = Definition(clip);
             const auto role = PartNames(candidate)[!alternate];
             Status(std::format("Invited {} to {}{}{}.", selected->name, candidate.name, *role ? " as " : "", role));
         }
@@ -926,29 +937,12 @@ namespace SkyEmote
         }
     }
 
-    void LoadPairedClips(const std::filesystem::path& data)
+    void LoadPairedClips(const std::filesystem::path& data, std::vector<PackError>& errors)
     {
         if (!PlayerHubAPI::Get()) return;
         playerhub_ini = data / L"SKSE/Plugins/PlayerHub.ini";
-        for (const auto& candidate : candidates) {
-            auto& parts = clips[static_cast<unsigned>(candidate.code)];
-            parts = {};
-            const std::array identifiers{candidate.id, candidate.other};
-            for (std::size_t role = 0; role < identifiers.size(); ++role) {
-                if (!identifiers[role]) continue;
-                const auto path = ClipPath("playerhub-paired", identifiers[role]);
-                std::ifstream input(data / path, std::ios::binary);
-                if (input) {
-                    if (auto loaded = ReadPoseClip(input)) parts[role] = std::make_shared<const PoseClip>(std::move(*loaded));
-                    else SKSE::log::warn("Cannot load paired clip {}: {}", path, loaded.error());
-                }
-            }
-            if ((candidate.loop || UsesVanillaPair(candidate.code)) && HasParts(candidate) &&
-                (parts[0]->frames != parts[1]->frames || parts[0]->seconds != parts[1]->seconds)) {
-                SKSE::log::warn("Paired emote tracks have different timing: {}", candidate.name);
-                parts = {};
-            }
-        }
+        paired = LoadPairedPacks(data, errors);
+        SKSE::log::info("Loaded {} paired emotes", paired.entries.size());
     }
 
     void SetPairingReady(bool value)
@@ -966,7 +960,7 @@ namespace SkyEmote
 
     bool PairedEmotesAvailable()
     {
-        return ready.load() && std::ranges::any_of(candidates, HasParts) &&
+        return ready.load() && !paired.entries.empty() &&
             DirectPoseAvailable() && PlayerHubAPI::Get();
     }
 
@@ -1001,11 +995,8 @@ namespace SkyEmote
         static int role = 0;
         const auto snapshot = view.load();
         const auto selected = std::ranges::find(snapshot->peers, peer, &Peer::ID);
-        if (!HasParts(candidates[static_cast<unsigned>(clip)])) {
-            const auto available = std::ranges::find_if(candidates, HasParts);
-            if (available == candidates.end()) return;
-            clip = available->code;
-        }
+        if (paired.entries.empty()) return;
+        if (!paired.clips.contains(clip)) clip = paired.entries.front().code;
         auto popups = PairInvitePopupsEnabled();
         if (ImGui::Checkbox("Show paired invitation popups", &popups)) SetMenuPairInvitePopups(popups);
         auto ping = PairRoundTripMs();
@@ -1033,31 +1024,47 @@ namespace SkyEmote
             }
             ImGui::EndCombo();
         }
-        if (ImGui::BeginCombo("Paired emote", candidates[static_cast<unsigned>(clip)].name)) {
+        const auto& current = Definition(clip);
+        if (paired.entries.front().pack != paired.entries.back().pack &&
+            ImGui::BeginCombo("Paired pack", current.pack_name.c_str())) {
+            std::string_view previous;
+            for (const auto& entry : paired.entries) {
+                if (previous == entry.pack) continue;
+                previous = entry.pack;
+                ImGui::PushID(entry.pack.c_str());
+                if (ImGui::Selectable(entry.pack_name.c_str(), entry.pack == current.pack) && entry.pack != current.pack)
+                    clip = entry.code;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        const auto& pack = Definition(clip).pack;
+        if (ImGui::BeginCombo("Paired emote", Definition(clip).name.c_str())) {
             constexpr std::array groups{"Emotes", "Dances", "Finishers"};
             for (std::size_t group = 0; group < groups.size(); ++group) {
-                const auto available = [group](const Candidate& candidate) {
-                    const auto section = IsFinisher(candidate.code) ? 2U : candidate.loop ? 1U : 0U;
-                    return group == section && HasParts(candidate);
+                const auto available = [group, &pack](const Candidate& candidate) {
+                    const auto section = IsFinisher(candidate.code) ? 2U : (candidate.loop || IsPackClip(candidate.code)) ? 1U : 0U;
+                    return group == section && pack == candidate.pack;
                 };
-                if (!std::ranges::any_of(candidates, available)) continue;
+                if (!std::ranges::any_of(paired.entries, available)) continue;
                 ImGui::SeparatorText(groups[group]);
-                for (const auto& candidate : candidates) {
-                    if (available(candidate) && ImGui::Selectable(candidate.name, candidate.code == clip)) {
-                        clip = candidate.code;
-                    }
+                for (const auto& candidate : paired.entries) {
+                    if (!available(candidate)) continue;
+                    ImGui::PushID(static_cast<int>(candidate.code));
+                    if (ImGui::Selectable(candidate.name.c_str(), candidate.code == clip)) clip = candidate.code;
+                    ImGui::PopID();
                 }
             }
             ImGui::EndCombo();
         }
-        const auto& candidate = candidates[static_cast<unsigned>(clip)];
-        if (candidate.other) {
+        const auto& candidate = Definition(clip);
+        if (!candidate.other.empty()) {
             auto roles = PartNames(candidate);
             if (candidate.alternate_leads) std::swap(roles[0], roles[1]);
             ImGui::Combo("Inviter's part", &role, roles.data(), static_cast<int>(roles.size()));
         }
         ImGui::BeginDisabled(selected == snapshot->peers.end());
-        if (ImGui::Button("Send invite")) QueueCommand([handle = peer, choice = clip, alternate = candidate.other && ((role == 1) != candidate.alternate_leads)] {
+        if (ImGui::Button("Send invite")) QueueCommand([handle = peer, choice = clip, alternate = !candidate.other.empty() && ((role == 1) != candidate.alternate_leads)] {
             Begin(handle, choice, alternate);
         });
         ImGui::EndDisabled();
