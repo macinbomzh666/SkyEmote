@@ -2,7 +2,6 @@
 #include "Pack.h"
 #include "PairedClips.h"
 
-
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -648,7 +647,7 @@ namespace SkyEmote
                 for (std::size_t i = 0; i < list.size(); ++i) {
                     const auto path = "/dances/" + std::to_string(i);
                     const auto& item = list[i];
-                    Fields(item, path, {"id", "name", "leader", "follower", "right", "forward", "turn", "loop"});
+                    Fields(item, path, {"id", "name", "leader", "follower", "right", "forward", "turn", "loop"}, {"roles"});
                     const auto number = [&](const std::string& key) {
                         Require(item[key].is_number(), path + "/" + key, "Expected a number");
                         const auto value = item[key].get<float>();
@@ -664,6 +663,12 @@ namespace SkyEmote
                     Candidate candidate{Clip{}, Text(item["name"], path + "/name", true),
                         Id(item["leader"], path + "/leader", roles), Id(item["follower"], path + "/follower", roles),
                         right, forward, std::remainder(number("turn"), 360.0F), item["loop"].get<bool>(), false, pack.id, name};
+                    if (item.contains("roles")) {
+                        const auto& labels = item["roles"];
+                        Require(labels.is_array() && labels.size() == 2, path + "/roles", "Expected two role names");
+                        candidate.roles = {Text(labels[0], path + "/roles/0", true), Text(labels[1], path + "/roles/1", true)};
+                        Require(candidate.roles[0] != candidate.roles[1], path + "/roles", "Use distinct role names");
+                    }
                     pack.dances.emplace_back(std::move(id), std::move(candidate));
                 }
                 return pack;

@@ -1032,8 +1032,10 @@ namespace SkyEmote
                 if (previous == entry.pack) continue;
                 previous = entry.pack;
                 ImGui::PushID(entry.pack.c_str());
-                if (ImGui::Selectable(entry.pack_name.c_str(), entry.pack == current.pack) && entry.pack != current.pack)
+                if (ImGui::Selectable(entry.pack_name.c_str(), entry.pack == current.pack) && entry.pack != current.pack) {
                     clip = entry.code;
+                    role = 0;
+                }
                 ImGui::PopID();
             }
             ImGui::EndCombo();

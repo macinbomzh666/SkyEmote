@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "Pack.h"
+#include "PoseClip.h"
+
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <vector>
-#include "PoseClip.h"
-#include "Pack.h"
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace SkyEmote::Pairing
 {
@@ -67,6 +68,7 @@ namespace SkyEmote::Pairing
         bool alternate_leads = false;
         std::string pack = "playerhub-paired";
         std::string pack_name = "PlayerHub";
+        std::array<std::string, 2> roles{};
     };
 
     inline const std::array candidates{
@@ -108,6 +110,7 @@ namespace SkyEmote::Pairing
     {
         if (candidate.code == Clip::Feed) return {"Feeder", "Partner"};
         if (IsFinisher(candidate.code)) return {"Performer", "Receiver"};
+        if (!candidate.roles[0].empty()) return {candidate.roles[0].c_str(), candidate.roles[1].c_str()};
         if (candidate.other.empty()) return {"", ""};
         if (candidate.alternate_leads) return {"Follower", "Leader"};
         if (candidate.loop || IsPackClip(candidate.code)) return {"Leader", "Follower"};
@@ -120,7 +123,7 @@ namespace SkyEmote::Pairing
         std::string question = "Join ";
         question += peer;
         question += " for ";
-        if (IsPackClip(candidate.code)) question += candidate.pack_name + " / ";
+        if (IsPackClip(candidate.code) && candidate.pack_name != candidate.name) question += candidate.pack_name + " / ";
         question += candidate.name;
         if (*role) {
             question += " as ";

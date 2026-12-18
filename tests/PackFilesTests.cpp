@@ -94,6 +94,18 @@ namespace
             Invitation("Mira", entry, true) == "Join Mira for Demo / Swing as Follower?",
             "One-shot pair lost its formation or role");
 
+        // Side-by-side pairs can label the first and second tracks independently.
+        auto& roles = doc["dances"][0]["roles"];
+        roles = {"Right", "Right"};
+        data.Write(folder / "a.json", doc.dump());
+        Check(load().entries.empty() && errors.at(0).location == "/dances/0/roles", "Duplicate roles accepted");
+        roles = {"Right", "Left"};
+        data.Write(folder / "a.json", doc.dump());
+        const auto named = load();
+        Check(Invitation("Mira", named.entries.at(0), false) == "Join Mira for Demo / Swing as Right?" &&
+            Invitation("Mira", named.entries.at(0), true) == "Join Mira for Demo / Swing as Left?",
+            "Custom role order lost");
+
         // Translation and file order are local. The partner must have the same motion.
         doc["name"] = "Other label";
         data.Write(folder / "a.json", doc.dump());
