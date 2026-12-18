@@ -463,8 +463,11 @@ namespace SkyEmote
         {
             if (!DirectPoseAvailable()) return "Direct playback is unavailable on this Skyrim runtime.";
             if (GetPoseEditorState() != PoseEditorState::Closed) return "Close the pose editor before playing a direct clip.";
-            if (player.IsInCombat() || player.GetOccupiedFurniture() ||
-                player.AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) {
+            const auto state = player.AsActorState()->GetSitSleepState();
+            const bool furniture = static_cast<bool>(player.GetOccupiedFurniture());
+            if (player.IsInCombat() || furniture || state != RE::SIT_SLEEP_STATE::kNormal) {
+                SKSE::log::warn("Direct pose unavailable: combat={} furniture={} sit_sleep={} previous={}",
+                    player.IsInCombat(), furniture, static_cast<unsigned>(state), playback ? playback->event : "");
                 return "Stand outside combat and furniture before playing a direct clip.";
             }
             return {};

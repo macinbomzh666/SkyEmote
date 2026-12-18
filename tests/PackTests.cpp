@@ -134,8 +134,17 @@ int main(int argc, char** argv)
         const auto& ledger = find("idlewriteledgerenter").playback;
         Check(ledger.setup.size() == 1 && ledger.setup[0].event == "IdleWriteLedgerEnter" &&
             find("idlewriteledgerenter").event == "IdleWriteLedgerWrite", "Ledger lost its two-step sequence");
-        Check(find("idlesitcrossleggedenter").playback.mode == SkyEmote::PlaybackMode::Loop &&
-            find("idlelaydownenter").playback.repeat_interval_seconds == 0.0,
+        const auto& sit = find("idlesitcrossleggedenter");
+        const auto& pray = find("idlecrouchedprayenter");
+        Check(sit.event.empty() && sit.playback.clip == "sit-cross-legged-enter" &&
+            sit.playback.loop_clip == "sit-cross-legged" && sit.playback.entry_seconds == 64.0F / 30 &&
+            sit.playback.state_only && sit.playback.mode == SkyEmote::PlaybackMode::Loop,
+            "Sit cross-legged needs the full direct entry followed by its held pose");
+        Check(pray.event.empty() && pray.playback.clip == "pray-crouched-enter" &&
+            pray.playback.loop_clip == "pray-crouched" && pray.playback.entry_seconds == 65.0F / 30 &&
+            pray.playback.state_only && pray.playback.mode == SkyEmote::PlaybackMode::Loop,
+            "Crouched prayer needs the full direct entry followed by its held pose");
+        Check(find("idlelaydownenter").playback.repeat_interval_seconds == 0.0,
             "Position entry must settle into a pose without repeated starts");
 
         // Moving dialogue must keep authored movement, not enable gameplay movement controls.

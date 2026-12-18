@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Convert locally installed Skyrim SE animations for Stand proud and Nocturnal."""
+"""Convert locally installed Skyrim SE solo animations for the vanilla catalogue."""
 
 import argparse
 from copy import deepcopy
@@ -15,6 +15,10 @@ from prepare_vanilla_pairs import CHARACTER, ROOT, SKELETON, convert_role, read_
 
 
 ANIMATIONS = {
+    "sit-cross-legged-enter": "idlesit_crosslegged_enter",
+    "sit-cross-legged": "idlesit_crosslegged",
+    "pray-crouched-enter": "idlepraycrouched_enter",
+    "pray-crouched": "idlepraycrouched_loop",
     "stand-proud": "wall_soldier_idlehandsonhipsloop",
     "stand-proud-arms-crossed": "wall_soldier_idlearmscrossedloop",
     "nocturnal-rise": "nocturnalrisingpool_enter",

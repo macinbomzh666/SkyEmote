@@ -2235,10 +2235,12 @@
             {
               "id": "idlesitcrossleggedenter",
               "name": "Sit cross-legged",
-              "event": "IdleSitCrossLeggedEnter",
+              "clip": "sit-cross-legged-enter",
+              "loop_clip": "sit-cross-legged",
               "mode": "loop",
               "state": "Sit cross-legged",
-              "entry_seconds": 2,
+              "entry_seconds": 2.133333444595337,
+              "state_only": true,
               "face": {
                 "modifiers": {
                   "squint_left": 0.15,
@@ -2582,10 +2584,12 @@
             {
               "id": "idlecrouchedprayenter",
               "name": "Pray",
-              "event": "IdlePrayCrouchedEnter",
+              "clip": "pray-crouched-enter",
+              "loop_clip": "pray-crouched",
               "mode": "loop",
               "state": "Pray",
-              "entry_seconds": 2,
+              "entry_seconds": 2.1666667461395264,
+              "state_only": true,
               "face": {
                 "modifiers": {
                   "brow_in_left": 0.27,
