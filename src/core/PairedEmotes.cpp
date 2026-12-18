@@ -175,6 +175,7 @@ namespace SkyEmote
             Clock::time_point accepted_at{};
             unsigned retries{};
             bool estimated{};
+            float formation_scale{1.0F};
             std::optional<PoseClip> clip;
             std::shared_ptr<const PoseClip> partner_clip;
             PlaybackOptions playback;
@@ -393,6 +394,8 @@ namespace SkyEmote
                 forward = -def.forward * std::cos(turn) - def.right * std::sin(turn);
                 turn = -turn;
             }
+            right *= pair.formation_scale;
+            forward *= pair.formation_scale;
             const auto c = std::cos(host.heading);
             const auto s = std::sin(host.heading);
             const RE::NiPoint3 offset{right * c + forward * s, forward * c - right * s, 0.0F};
@@ -462,15 +465,42 @@ namespace SkyEmote
             }
         }
 
-        bool PreparePairClip(PairedRun& pair)
+        float RigScale(RE::Actor& actor)
+        {
+            const auto root = actor.Get3D(false);
+            if (!root) return 0;
+            static const RE::BSFixedString name("NPC Root [Root]");
+            const auto* skeleton = root->GetObjectByName(name);
+            return (skeleton ? skeleton : root)->world.scale;
+        }
+
+        bool PreparePairClip(PairedRun& pair, RE::Actor& player, RE::Actor& peer)
         {
             const auto& candidate = Definition(exchange->clip);
             const auto found = paired.clips.find(exchange->clip);
             if (found == paired.clips.end() || !found->second[0]) return false;
             const bool alternate = !candidate.other.empty() && PlaysAlternatePart(pair.message.alternate_role, pair.outbound);
             const auto& id = alternate ? candidate.other : candidate.id;
-            pair.clip = *found->second[alternate];
-            pair.partner_clip = found->second[!candidate.other.empty() && !alternate];
+            const auto& parts = found->second;
+            if (candidate.height_fit) {
+                const auto& fit = *candidate.height_fit;
+                std::array scales{RigScale(player), RigScale(peer)};
+                if (alternate) std::swap(scales[0], scales[1]);
+                auto formation = MeasureFormation(fit, scales);
+                if (!std::isfinite(formation.scale) || !std::isfinite(formation.difference) ||
+                    scales[0] <= 0 || scales[1] <= 0 || formation.scale <= 0 ||
+                    formation.scale * std::hypot(candidate.right, candidate.forward) > PairRadius) {
+                    formation = {1.0F, 0.0F};
+                }
+                pair.formation_scale = formation.scale;
+                SKSE::log::info("Paired fit: clip={} leader={:.3f} follower={:.3f} formation={:.3f} difference={:.4f}",
+                    candidate.name, scales[0], scales[1], formation.scale, formation.difference);
+                pair.clip = FitRole(*parts[alternate], fit, formation, alternate);
+                pair.partner_clip = std::make_shared<const PoseClip>(FitRole(*parts[!alternate], fit, formation, !alternate));
+            } else {
+                pair.clip = *parts[alternate];
+                pair.partner_clip = parts[!candidate.other.empty() && !alternate];
+            }
             pair.playback.clip = id;
             pair.playback.mode = candidate.loop ? PlaybackMode::Loop : PlaybackMode::Once;
             if (!candidate.loop && !IsPackClip(candidate.code) && !UsesVanillaPair(candidate.code)) {
@@ -604,7 +634,7 @@ namespace SkyEmote
                 SKSE::log::info("Accept pressed for paired {}.", Definition(exchange->clip).name);
                 if (!CanPair(*player) ||
                     (UsesVanillaPair(exchange->clip) && PlayerMovementRequested())) reason = PairDecline::Unavailable;
-                else if (!PreparePairClip(pair)) reason = PairDecline::MissingClip;
+                else if (!PreparePairClip(pair, *player, *host)) reason = PairDecline::MissingClip;
                 accept = reason == PairDecline::Declined;
             }
             if (PlaybackOwnsPose()) {
@@ -928,7 +958,7 @@ namespace SkyEmote
             const auto token = NewPairToken(clip);
             pair.message = {PairKind::Invite, clip, token, PairRecipientTag(selected->name, token, clip), 0, alternate};
             if (!CanPair(*player) || (UsesVanillaPair(clip) && PlayerMovementRequested()) ||
-                !PreparePairClip(pair)) {
+                !PreparePairClip(pair, *player, *actor)) {
                 Finish(player, "Pair unavailable. Stand still on level ground near the peer.");
                 return;
             }
