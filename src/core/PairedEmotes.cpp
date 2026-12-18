@@ -460,7 +460,7 @@ namespace SkyEmote
             switch (static_cast<PairDecline>(reason)) {
             case PairDecline::Unavailable: return "The invitee could not play an emote in their current state.";
             case PairDecline::InviterMoved: return "The inviter moved before the invitee accepted.";
-            case PairDecline::MissingClip: return "The invitee needs the same paired emote pack and version.";
+            case PairDecline::MissingClip: return "This paired emote is unavailable on the invitee's PC.";
             default: return "The invitee declined the invitation.";
             }
         }
@@ -605,10 +605,11 @@ namespace SkyEmote
                     pair.message.kind = PairKind::Accept;
                     pair.message.acceptance = 0;
                     pair.message.start_tick = static_cast<std::uint16_t>(PairDecline::MissingClip);
+                    constexpr auto unavailable = "This paired emote is unavailable on your PC.";
                     if (PlaybackOwnsPose() || !SendPair(player, pair.message, now)) {
-                        Finish(&player, "This invitation requires a missing or different paired pack.");
+                        Finish(&player, unavailable);
                     } else {
-                        Status("This invitation requires a missing or different paired pack.");
+                        Status(unavailable);
                     }
                     return;
                 }

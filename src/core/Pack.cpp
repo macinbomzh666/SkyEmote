@@ -688,39 +688,16 @@ namespace SkyEmote
             });
         }
 
-        // Hash the authored formation and both streams, independent of file order and translated labels.
-        Clip DanceCode(const Candidate& dance, std::string_view id, const Parts& parts)
+        // A dance keeps its invitation code when either player updates its motion.
+        Clip DanceCode(std::string_view pack, std::string_view dance)
         {
             std::uint32_t hash = 2166136261U;
             const auto add = [&](std::string_view bytes) {
                 for (const auto byte : bytes) hash = (hash ^ static_cast<unsigned char>(byte)) * 16777619U;
                 hash *= 16777619U;
             };
-            const auto number = [&](auto value) {
-                add({reinterpret_cast<const char*>(&value), sizeof(value)});
-            };
-            add(dance.pack);
-            add(id);
-            number(dance.right);
-            number(dance.forward);
-            number(dance.turn);
-            number(dance.loop);
-            const auto hashClip = [&](const auto& clip) {
-                number(clip->frames);
-                number(clip->seconds);
-                for (const auto& track : clip->tracks) {
-                    add(track.bone);
-                    add({reinterpret_cast<const char*>(track.samples.data()), track.samples.size() * sizeof(PoseSample)});
-                }
-            };
-            for (const auto& clip : parts) hashClip(clip);
-            if (dance.height_fit) {
-                const auto& fit = *dance.height_fit;
-                for (const auto scale : fit.reference) number(scale);
-                number(fit.range);
-                for (const auto& variant : fit.variants)
-                    for (const auto& clip : variant) hashClip(clip);
-            }
+            add(pack);
+            add(dance);
             return static_cast<Clip>(PackBit | (hash & (PackBit - 1U)));
         }
     }
@@ -767,7 +744,7 @@ namespace SkyEmote
                 (parts[0]->frames != parts[1]->frames || parts[0]->seconds != parts[1]->seconds)) {
                 return fail("Paired tracks have different timing");
             }
-            if (!file.empty()) candidate.code = DanceCode(candidate, id, parts);
+            if (!file.empty()) candidate.code = DanceCode(candidate.pack, id);
             if (!result.clips.emplace(candidate.code, std::move(parts)).second) {
                 result.clips.at(candidate.code) = {};
                 return fail("Conflicting paired clip IDs. Both dances disabled");

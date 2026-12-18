@@ -55,12 +55,12 @@ When more than one pack is available, choose **Paired pack** in the
 **PlayerHub** pack contains the original paired emotes, dances and finishers.
 Use a broad, flat area for traveling steps and lifts.
 
-Both partners need SkyEmote 1.6 or newer and the same [paired dance pack](paired-packs.md)
-for added dances. The invitation identifies the dance and both motion tracks.
-An unavailable or different version can cause a missing-pack reply. Support
-for 1.5.2 is deprecated. Original pairs still work with 1.5.2, but that version
-ignores new pack invitations and the sender will time out. A 1.5.2 invitee
-still uses its own clock check when accepting an original pair.
+Both partners need SkyEmote 1.6 or newer and the invited dance in the same
+[paired dance pack](paired-packs.md). Each player uses their local copy of the
+dance, so different revisions can appear out of sync. An absent or invalid
+dance produces an unavailable message. Original pairs retain deprecated
+1.5.2 compatibility. A 1.5.2 invitee uses its own clock check for original pairs
+and ignores invitations for added dances.
 
 ## Vanilla paired actions
 

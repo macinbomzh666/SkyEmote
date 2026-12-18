@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Pack.h"
-#include "PairedClips.h"
+#include "PairSignal.h"
 
 #include <chrono>
 #include <cmath>
@@ -83,7 +83,8 @@ namespace
              "right":-12,"forward":60,"turn":120,"loop":false}]})");
         data.Write(folder / "a.json", doc.dump());
         const auto follower = SkyEmote::ClipPath("demo", "follow");
-        data.Write(SkyEmote::ClipPath("demo", "lead"), Role(2, 0));
+        const auto leader = SkyEmote::ClipPath("demo", "lead");
+        data.Write(leader, Role(2, 0));
         Check(load().entries.empty() && errors.size() == 1, "Missing second role accepted");
         data.Write(follower, Role(3, 1));
         Check(load().entries.empty() && errors.size() == 1, "Mismatched paired timing accepted");
@@ -112,7 +113,7 @@ namespace
             return FitRole(source, fit, form, 0).tracks.front().samples.front().translation[0];
         };
         const auto shared = MeasureFormation(fit, {2.06F, 2});
-        Check(code != entry.code && shared.scale == 2 && travel(shared) == 0, "Reference height changed");
+        Check(code == entry.code && shared.scale == 2 && travel(shared) == 0, "Changing the height fit changed the dance identity or reference pose");
         Check(std::abs(travel(MeasureFormation(fit, {1.5F, 1})) - 10) < .001F &&
             std::abs(travel(MeasureFormation(fit, {1.03F * .96F, 1.04F})) - 2.7F / .96F) < .001F &&
             source.tracks.front().samples.front().translation[0] == 0, "Incorrect height blend or shared pose mutated");
@@ -131,16 +132,40 @@ namespace
             Invitation("Mira", named.entries.at(0), true) == "Join Mira for Demo / Swing as Left?",
             "Custom role order lost");
 
-        // Translation and file order are local. The partner must have the same motion.
+        // A partner can accept the invitation with different local animation and placement.
         doc["name"] = "Other label";
-        data.Write(folder / "a.json", doc.dump());
+        auto& dance = doc["dances"][0];
+        dance["right"] = 16;
+        dance["loop"] = true;
+        data.Write(leader, Role(3, 2));
+        data.Write(follower, Role(3, 3));
+        data.Write(folder / "z.json", doc.dump());
+        std::filesystem::remove(data.path / folder / "a.json");
         data.Write(folder / "0.json", "{");
-        Check(load().entries.at(0).code == entry.code && errors.size() == 1, "Local labels changed the paired ID");
-        data.Write(follower, Role(2, 2));
-        Check(load().entries.at(0).code != entry.code, "Changed follower stream kept a stale paired ID");
+        const auto revised = load();
+        const auto packet = DecodePairMessage(EncodePairMessage({PairKind::Invite, entry.code, 42, 7, 0, true}));
+        Check(packet && revised.entries.at(0).code == packet->clip && errors.size() == 1,
+            "A partner using a different revision could not match the invitation");
+        const auto& local = revised.clips.at(packet->clip)[1];
+        Check(local->seconds == 3 && local->tracks.front().samples.front().translation[0] == 3 &&
+            revised.entries[0].right == 16 && revised.entries[0].loop && valid.clips.at(entry.code)[1]->seconds == 2,
+            "Each revision must retain its local motion, duration and formation");
+
+        dance["id"] = "other-dance";
+        data.Write(folder / "z.json", doc.dump());
+        Check(load().entries.at(0).code != entry.code, "Different dance IDs shared an invitation code");
+        dance["id"] = "swing";
+        data.Write(folder / "z.json", doc.dump());
         data.Write(folder / "0.json", doc.dump());
         Check(load().entries.empty() && errors.size() == 2, "Duplicate paired packs accepted");
         doc["id"] = "other";
+        std::filesystem::create_directories(data.path / "SKSE/Plugins/SkyEmote/Clips/other");
+        data.Write(SkyEmote::ClipPath("other", "lead"), Role(3, 2));
+        data.Write(SkyEmote::ClipPath("other", "follow"), Role(3, 3));
+        data.Write(folder / "0.json", doc.dump());
+        const auto separate = load();
+        Check(separate.entries.size() == 2 && separate.entries[0].code != separate.entries[1].code && errors.empty(),
+            "The same dance ID in two packs should have distinct invitation codes");
         doc["dances"][0]["leader"] = "../lead";
         data.Write(folder / "0.json", doc.dump());
         Check(load().entries.size() == 1 && errors.size() == 1 && errors[0].location == "/dances/0/leader",
