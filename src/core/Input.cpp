@@ -9,6 +9,7 @@
 #include "RisaMenu.h"
 #include "Playback.h"
 #include "Startup.h"
+#include <RE/A/AttackBlockHandler.h>
 #include <RE/B/BSInputDeviceManager.h>
 #include <RE/B/ButtonEvent.h>
 #include <RE/C/CharEvent.h>
@@ -308,6 +309,8 @@ namespace SkyEmote
                 if (controls && disabled_controls) {
                     controls->ToggleControls(static_cast<Flag>(disabled_controls), true, false);
                 }
+                if (controls) SKSE::log::debug("Released menu controls: restored={:#x} movement_enabled={}",
+                    disabled_controls, controls->AreControlsEnabled(Flag::kMovement));
                 disabled_controls = 0;
             }
             CaptureMenuCamera(capture);
@@ -539,7 +542,7 @@ namespace SkyEmote
             return {};
         }
 
-        void HandleGameplayAction(const RE::ButtonEvent& button)
+        void HandleGameplayAction(const RE::ButtonEvent& button, bool attack_handler = false)
         {
             // Console typing and free-camera controls do not move the actor.
             // Interrupt before Skyrim handles the action so a delayed reset cannot
@@ -553,17 +556,36 @@ namespace SkyEmote
                 (device == RE::INPUT_DEVICE::kKeyboard || device == RE::INPUT_DEVICE::kMouse || device == RE::INPUT_DEVICE::kGamepad)) {
                 action = map->GetUserEventName(button.GetIDCode(), device);
             }
-            // Sprint alone does not move a stationary actor. Movement still cancels.
-            if (action == "Forward" || action == "Back" || action == "Strafe Left" ||
-                action == "Strafe Right" || action == "Jump" || action == "Ready Weapon" ||
-                action == "Activate" || action == "Left Attack/Block" ||
-                action == "Right Attack/Block" || action == "Shout" || action == "Sneak" ||
-                action == "Auto-Move") {
+            if (InterruptsEmote(action, attack_handler)) {
                 const std::scoped_lock lock(playback_state_mutex);
-                CancelPairing();
+                const bool canceled = CancelPairing();
+                if (canceled || PlaybackOwnsPose()) {
+                    SKSE::log::info("Gameplay interruption: action={} device={} key={} pairing={} playback={}",
+                        action, static_cast<unsigned>(device), button.GetIDCode(), canceled, PlaybackOwnsPose());
+                }
                 InterruptPlayback();
             }
         }
+
+        struct AttackInputHook
+        {
+            static void Thunk(RE::AttackBlockHandler* self, RE::ButtonEvent* event, RE::PlayerControlsData* data)
+            {
+                const auto* controls = RE::ControlMap::GetSingleton();
+                if (event && controls && controls->IsFightingControlsEnabled()) HandleGameplayAction(*event, true);
+                previous(self, event, data);
+            }
+            static inline REL::Relocation<decltype(Thunk)> previous;
+
+            static void Install()
+            {
+                REL::Relocation<std::uintptr_t> table{RE::AttackBlockHandler::VTABLE[0]};
+                const auto slot = REL::VersionShift(0x04, RE::PlayerInputHandler::kAE1799AddedVFuncCount,
+                    SKSE::RUNTIME_SSE_1_7_99);  // PlayerInputHandler::ProcessButton
+                previous = reinterpret_cast<const std::uintptr_t*>(table.address())[slot];
+                table.write_vfunc(slot, Thunk);
+            }
+        };
 
         void QueueMenuButton(const RE::ButtonEvent& button)
         {
@@ -1008,6 +1030,7 @@ namespace SkyEmote
         std::memcpy(&displacement, reinterpret_cast<const void*>(site.address() + 1), sizeof(displacement));
         InputDispatchHook::previous = site.address() + 5 + displacement;
         SKSE::GetTrampoline().write_call<5>(site.address(), InputDispatchHook::Thunk);
+        AttackInputHook::Install();
         installed = true;
         SKSE::log::info("Input dispatch hook installed: previous={:#x}", InputDispatchHook::previous.address());
         SKSE::log::info("Menu input installed. MenuKey={}, StopKey={}, QuickEmoteKey={}, GestureWheelKey={}, QuickEmoteTimeoutSeconds={}, MouseSensitivity={}",

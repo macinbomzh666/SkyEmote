@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <cstdint>
 #include <unordered_set>
 #include <utility>
@@ -13,6 +14,16 @@ namespace SkyEmote
     enum class InputMode { None, Menu, Quick, Wheel };
     enum class KeyCapture { None, Menu, Stop, Quick, Favorite, Wheel };
     enum class InputCommand { None, Bind, QuickFavorite, EndQuick, ToggleMenu, BeginQuick, BeginWheel, Stop, CloseMenu };
+
+    // Overlay clicks can still have an attack binding at raw dispatch. Only
+    // interrupt for attacks that reach Skyrim's gameplay handler.
+    constexpr bool InterruptsEmote(std::string_view action, bool attack_handler)
+    {
+        if (attack_handler) return action == "Left Attack/Block" || action == "Right Attack/Block";
+        return action == "Forward" || action == "Back" || action == "Strafe Left" ||
+            action == "Strafe Right" || action == "Jump" || action == "Ready Weapon" ||
+            action == "Activate" || action == "Shout" || action == "Sneak" || action == "Auto-Move";
+    }
 
     struct InputBindings
     {

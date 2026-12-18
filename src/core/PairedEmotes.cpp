@@ -1022,10 +1022,11 @@ namespace SkyEmote
             DirectPoseAvailable() && PlayerHubAPI::Get();
     }
 
-    void CancelPairing()
+    bool CancelPairing()
     {
-        if (!exchange || !exchange->paired || exchange->paired->stage == PairStage::Offered) return;
+        if (!exchange || !exchange->paired || exchange->paired->stage == PairStage::Offered) return false;
         Finish(RE::PlayerCharacter::GetSingleton(), "Paired activity canceled.");
+        return true;
     }
 
     void QueuePairingUpdate()

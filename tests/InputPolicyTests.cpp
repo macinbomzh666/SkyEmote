@@ -11,6 +11,14 @@ namespace
         if (!condition) throw std::runtime_error(message);
     }
 
+    static_assert(!SkyEmote::InterruptsEmote("Left Attack/Block", false));
+    static_assert(!SkyEmote::InterruptsEmote("Right Attack/Block", false));
+    static_assert(SkyEmote::InterruptsEmote("Left Attack/Block", true));
+    static_assert(SkyEmote::InterruptsEmote("Right Attack/Block", true));
+    static_assert(SkyEmote::InterruptsEmote("Jump", false));
+    static_assert(SkyEmote::InterruptsEmote("Forward", false));
+    static_assert(!SkyEmote::InterruptsEmote("Sprint", false));
+
     struct Event
     {
         unsigned id;
