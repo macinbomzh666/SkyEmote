@@ -56,6 +56,39 @@ Direct clips leave actor locomotion, native root control, and bone scale to
 Skyrim. Use graph-driven entries for animations that depend on props, Havok
 annotations, or engine-driven movement.
 
+## Convert HKX to SEP
+
+Use [hkx_to_sep.py](../tools/hkx_to_sep.py) from the repository root to
+convert a spline-compressed Skyrim animation. You need Python 3.10 or
+later, NumPy, the PyNifly HKX decoder folder containing
+`anim_skyrim.py` and `anim_fo4.py`, and a character `skeleton.hkx` that matches
+the animation's bone order. The stock skeleton is in `Skyrim - Animations.bsa`
+under `meshes/actors/character/character assets/`.
+
+```bash
+export PYNIFLY_HKX="/path/to/PyNifly/io_scene_nifly/hkx"
+export SKELETON="/path/to/skeleton.hkx"
+python3 tools/hkx_to_sep.py wave.hkx wave.sep \
+  --decoder "$PYNIFLY_HKX" --skeleton "$SKELETON"
+```
+
+Choose a new output filename. For a solo emote, put `wave.sep` in your
+pack's clip folder and use `"clip": "wave"` in a schema 3 manifest.
+For two roles, follow the [paired conversion examples](paired-packs.md#convert-the-two-roles).
+
+The converter preserves the decoded frame count, duration and bone-local
+poses without retiming, smoothing or changing the loop endpoints. It folds
+NPC Root motion into NPC COM for direct playback. For a single actor, use
+an `NPC Root [Root]` animation with explicit track-to-bone indices or a
+complete set of tracks in skeleton order.
+
+SEP1 stores translation and rotation for NPC COM and its descendants.
+The converter skips annotation events and float tracks with a warning.
+Use absolute poses with finite transforms and unit bone scales. Bake
+additive motion into absolute poses before conversion.
+
+## SEP1 binary format
+
 `.sep` files use this little-endian binary layout:
 
 | Field | Format |
@@ -72,6 +105,8 @@ uniformly spaced across the duration. Bone names match Skyrim's animation
 skeleton, which binds tracks for NPC COM and its descendants. Author matching
 first and last poses for a seamless loop. The reader requires finite values
 and unique nonempty bone names.
+
+## Manifest validation
 
 Unknown fields and unsupported schema versions are invalid. A valid event name
 does not establish that the animation graph contains it.

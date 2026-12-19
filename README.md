@@ -15,6 +15,9 @@ such as GSPoses. Paired invitations require PlayerHub on both PCs.
 See [settings and usage](docs/settings.md), the [solo pack format](docs/packs.md),
 [paired dance packs](docs/paired-packs.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
+Pack authors can [convert Skyrim HKX animations to SEP clips](docs/packs.md#convert-hkx-to-sep)
+and validate paired manifests with the [paired pack JSON Schema](docs/paired-pack.schema.json).
+
 ## Build on Fedora 44
 
 Run from this repository's directory. The paths below use `~/skyemote` as an
@@ -35,13 +38,13 @@ The output is `build/linux/SkyEmote.zip`. Install it with a mod manager.
 It contains `SKSE/Plugins/SkyEmote.dll` and license notices.
 
 Stand proud, the Nocturnal section, Sit cross-legged and Pray use pose clips
-generated from your Skyrim SE animation archive. With Python 3, NumPy, liblz4
-and the PyNifly HKX decoder directory available, run:
+generated from your Skyrim SE animation archive. To prepare these clips,
+use Python 3.10 or later, NumPy, liblz4 and the PyNifly HKX decoder directory.
 
 ```bash
 python3 -B tools/prepare_vanilla_solo.py \
   --archive "/path/to/Skyrim - Animations.bsa" \
-  --decoder "/path/to/PyNifly/HKX" --output ../skyemote-vanilla-clips
+  --decoder "/path/to/PyNifly/io_scene_nifly/hkx" --output ../skyemote-vanilla-clips
 ```
 
 Install the generated directory as a companion mod alongside SkyEmote.

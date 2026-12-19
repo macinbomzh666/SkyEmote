@@ -12,6 +12,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from hkx_to_sep import CENTER, ROOT, encode_role, pose_bones
+
 
 CHARACTER = "meshes/actors/character/"
 SKELETON = CHARACTER + "character assets/skeleton.hkx"
@@ -28,8 +30,6 @@ ANIMATIONS = {
         ("dual-wield-finisher", "dual-wield-finisher-receiver"),
 }
 OUTPUT = Path("SKSE/Plugins/SkyEmote/Clips/playerhub-paired")
-ROOT = "NPC Root [Root]"
-CENTER = "NPC COM [COM ]"
 
 
 def decompress_lz4_frame(data):
@@ -98,58 +98,18 @@ def read_assets(archive, wanted):
     return assets
 
 
-def compose_rotation(a, b):
-    av, bv = a[:, :3], b[:, :3]
-    aw, bw = a[:, 3:], b[:, 3:]
-    return np.column_stack((aw * bv + bw * av + np.cross(av, bv), aw * bw - np.sum(av * bv, axis=1, keepdims=True)))
-
-
 def convert_role(source, skeleton, prefix):
     tracks = dict(zip(source.bone_names, source.tracks, strict=True))
-    frames = source.num_frames
-    center = skeleton.bones.index(CENTER)
-    root = skeleton.bones.index(ROOT)
-    if skeleton.parents[center] != root:
-        raise ValueError("Unexpected Skyrim skeleton center parent.")
-
-    def samples(name):
-        track = tracks[prefix + name]
-        xyz = np.asarray(track.translations, dtype=np.float64)
-        quat = np.asarray(track.rotations, dtype=np.float64)
-        if xyz.shape != (frames, 3) or quat.shape != (frames, 4) or not np.allclose(track.scales, 1, atol=.001):
-            raise ValueError(f"Unexpected animation track for {prefix}{name}.")
-        norms = np.linalg.norm(quat, axis=1, keepdims=True)
-        if not np.isfinite(xyz).all() or not np.isfinite(norms).all() or (norms < 1e-7).any():
-            raise ValueError(f"Invalid pose samples for {prefix}{name}.")
-        return xyz, quat / norms
-
-    # The engine reference uses the role's initial offset. Keep its moving root
-    # in the COM track so direct playback can leave the reference root alone.
-    root_xyz, root_quat = samples(ROOT)
-    payloads = []
-    for index, name in enumerate(skeleton.bones):
-        parent = index
-        while parent >= 0 and parent != center:
-            parent = skeleton.parents[parent]
-        if parent != center:
-            continue
-        # Some paired rigs omit eye or skirt helpers or scale an unused prop out of view.
+    role = {ROOT: tracks[prefix + ROOT]}
+    for name in pose_bones(skeleton):
+        # Some vanilla paired rigs omit eye or skirt helpers or have an unusable prop track.
         # Keep the hand attachment tracks, which carry the equipped models.
         if prefix + name not in tracks and (name == "NPCEyeBone" or name.startswith("SkirtBBone")):
             continue
         if name == "AnimObjectR" and not np.allclose(tracks[prefix + name].scales, 1, atol=.001):
             continue
-        xyz, quat = samples(name)
-        if index == center:
-            twice_cross = 2 * np.cross(root_quat[:, :3], xyz)
-            xyz = root_xyz + xyz + root_quat[:, 3:] * twice_cross + np.cross(root_quat[:, :3], twice_cross)
-            quat = compose_rotation(root_quat, quat)
-        poses = np.column_stack((xyz, quat)).astype("<f4")
-        if (poses == poses[0]).all():
-            poses = poses[:1]
-        label = name.encode("ascii")
-        payloads.append(struct.pack("<BI", len(label), len(poses)) + label + poses.tobytes())
-    return struct.pack("<4sIIf", b"SEP1", len(payloads), frames, source.duration) + b"".join(payloads)
+        role[name] = tracks[prefix + name]
+    return encode_role(role, skeleton, source.num_frames, source.duration)
 
 
 def prepare(archive, output, decoder):

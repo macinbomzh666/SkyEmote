@@ -3,7 +3,12 @@
 SkyEmote 1.6 loads paired dances from UTF-8 JSON files in
 `Data/SKSE/Plugins/SkyEmote/PairedPacks/` at startup when PlayerHub is present.
 Each file defines one pack. Adding dances requires no DLL rebuild or
-behavior generation.
+behavior generation. SkyEmote plays two SEP1 clips for each dance, one per role.
+
+Use the [paired pack JSON Schema](paired-pack.schema.json) with a Draft
+2020-12 validator or associate it with `PairedPacks/*.json` in your editor.
+Keep `"schema": 1` in the manifest. SkyEmote rejects unknown fields,
+including `$schema`.
 
 For example, save this manifest as `social.json` and place the matching
 `step-lead.sep` and `step-follow.sep` files in
@@ -32,8 +37,9 @@ For example, save this manifest as `social.json` and place the matching
 All shown fields are required. Use a unique pack ID and unique dance IDs
 within the pack. IDs and clip stems start with a lowercase ASCII letter and
 may contain lowercase letters, digits, dots, underscores and hyphens.
-Use a valid folder name for the pack. SkyEmote reserves `playerhub-paired`
-for the built-in pairs. Display names may be translated.
+Use a valid folder name without a trailing dot for the pack. SkyEmote
+reserves `playerhub-paired` for the built-in pairs. Display names may be
+translated.
 
 - The optional `"roles": ["Right", "Left"]` field replaces the two default
   role names in the menu and invitations. The first label describes the
@@ -49,9 +55,44 @@ for the built-in pairs. Display names may be translated.
   installed clips and settings for that dance. Clips from different revisions
   can differ in timing, placement and contact when seen together.
 
+The schema checks each offset separately. SkyEmote also checks the combined
+distance, ID uniqueness, distinct clip stems for the two roles, duplicate
+JSON keys, finite single-precision values and the clip files themselves.
 Malformed manifests and duplicate pack IDs are excluded. A missing clip or
-mismatched duration disables the affected dance. Check the menu diagnostics
-and SkyEmote log for the file and reason.
+mismatched timing disables the affected dance. Check the menu diagnostics and
+SkyEmote log for the file and reason.
+
+## Convert the two roles
+
+Use a regular single-character animation for each role. Set up
+[the HKX converter](packs.md#convert-hkx-to-sep) and convert each HKX
+to its own SEP file with the matching character skeleton.
+
+```bash
+python3 tools/hkx_to_sep.py lead.hkx step-lead.sep \
+  --decoder "$PYNIFLY_HKX" --skeleton "$SKELETON"
+python3 tools/hkx_to_sep.py follow.hkx step-follow.sep \
+  --decoder "$PYNIFLY_HKX" --skeleton "$SKELETON"
+```
+
+The converter can also split a Skyrim `PairedRoot` source file with named
+tracks. The first output receives unprefixed tracks and the second receives
+the `2_` tracks.
+
+```bash
+python3 tools/hkx_to_sep.py pair.hkx step-lead.sep step-follow.sep \
+  --decoder "$PYNIFLY_HKX" --skeleton "$SKELETON"
+```
+
+Use the single-character skeleton for both roles. The converter prints
+static placement tracks as XYZ positions and XYZW quaternions. Set
+`right`, `forward` and `turn` in the manifest to match the follower's
+starting position and facing relative to the leader. Bake animated
+placement into each actor's root before conversion.
+
+Copy both outputs to `Clips/social/` for the example above. Check that
+the clips have matching timing and that their endpoints meet if you
+enable looping. Install the same pack on both players' machines.
 
 ## Optional height adjustments
 
