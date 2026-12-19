@@ -59,7 +59,7 @@ include("${commonlibsse_SOURCE_DIR}/cmake/CommonLibSSE.cmake")
 set_property(DIRECTORY "${commonlibsse_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL YES)
 target_link_libraries(CommonLibSSE PUBLIC Microsoft::DirectXMath)
 
-add_library(SkyEmoteCore STATIC src/core/Pack.cpp src/core/StateSequence.cpp src/core/Favorites.cpp
+add_library(SkyEmoteCore STATIC src/core/Pack.cpp src/core/StateSequence.cpp src/core/Favorites.cpp src/core/UserData.cpp
     src/core/MenuSelection.cpp src/core/InputPolicy.cpp src/core/FacePresets.cpp src/core/PoseClip.cpp
     src/core/PairSignal.cpp src/core/PlayerHubPing.cpp)
 target_include_directories(SkyEmoteCore PUBLIC src/core)

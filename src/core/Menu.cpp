@@ -593,9 +593,10 @@ namespace SkyEmote
         }
     }
 
-    void LoadMenuFavorites(const std::filesystem::path& file, const std::filesystem::path& legacy)
+    void LoadMenuFavorites(const std::filesystem::path& file, const std::filesystem::path& legacy,
+        const std::filesystem::path& original)
     {
-        favorites.Load(file, legacy);
+        favorites.Load(file, legacy, original);
         IndexFavorites();
     }
 

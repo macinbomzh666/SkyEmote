@@ -8,7 +8,8 @@ namespace SkyEmote
     class Favorites
     {
     public:
-        void Load(const std::filesystem::path& file, const std::filesystem::path& legacy = {});
+        void Load(const std::filesystem::path& file, const std::filesystem::path& legacy = {},
+            const std::filesystem::path& original = {});
         bool Toggle(const EmoteKey& key);
         bool BindHotkey(const EmoteKey& key, unsigned scan_code);
         unsigned Hotkey(const EmoteKey& key) const;

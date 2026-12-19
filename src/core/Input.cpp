@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Input.h"
 #include "InputPolicy.h"
+#include "UserData.h"
 
 #include "FacePresets.h"
 #include "Menu.h"
@@ -82,6 +83,8 @@ namespace SkyEmote
         // Edits set this flag. Saving clears it before writing, so a newer edit stays dirty.
         std::atomic<bool> settings_dirty{false};
         std::filesystem::path settings_file;
+        std::filesystem::path plugin_directory;
+        bool settings_writable{};
         bool installed{};
         // ImGui publishes whether an edit field owns typing. The menu hotkey then types normally.
         std::atomic<bool> text_input{false};
@@ -349,7 +352,7 @@ namespace SkyEmote
             // Do not acquire another reference until that cleanup finishes.
             if (next != InputMode::None && context_cleanup_pending.load()) return false;
             if (next == InputMode::Menu) {
-                LoadCustomExpressionPresets(settings_file.parent_path());
+                LoadCustomExpressionPresets(plugin_directory);
                 RefreshSensitivityLimits();
                 mouse_remainder_x = mouse_remainder_y = 0.0;
                 if (auto* cursor = RE::MenuCursor::GetSingleton()) {
@@ -880,51 +883,27 @@ namespace SkyEmote
         // saves the latest settings and preserves unrelated INI keys and sections.
         tasks->AddTask([] {
             if (!settings_dirty.exchange(false)) return;
-            const auto key = std::to_wstring(menu_key.load());
-            const auto sensitivity = std::to_wstring(mouse_sensitivity.load());
-            const auto stop = std::to_wstring(stop_key.load());
-            const auto quick = std::to_wstring(quick_key.load());
-            const auto gesture = std::to_wstring(wheel_key.load());
-            const bool saved_key = WritePrivateProfileStringW(L"Input", L"MenuKey", key.c_str(), settings_file.c_str());
-            const auto key_error = saved_key ? ERROR_SUCCESS : GetLastError();
-            const bool saved_stop = WritePrivateProfileStringW(L"Input", L"StopKey", stop.c_str(), settings_file.c_str());
-            const auto stop_error = saved_stop ? ERROR_SUCCESS : GetLastError();
-            const bool saved_quick = WritePrivateProfileStringW(L"Input", L"QuickEmoteKey", quick.c_str(), settings_file.c_str());
-            const auto quick_error = saved_quick ? ERROR_SUCCESS : GetLastError();
-            const bool saved_wheel = WritePrivateProfileStringW(L"Input", L"GestureWheelKey", gesture.c_str(), settings_file.c_str());
-            const auto wheel_error = saved_wheel ? ERROR_SUCCESS : GetLastError();
-            const bool saved_mouse = WritePrivateProfileStringW(L"Input", L"MouseSensitivity", sensitivity.c_str(), settings_file.c_str());
-            const auto mouse_error = saved_mouse ? ERROR_SUCCESS : GetLastError();
-            const auto scale = std::to_wstring(MenuScalePercent());
-            const bool saved_scale = WritePrivateProfileStringW(L"Display", L"UIScalePercent", scale.c_str(), settings_file.c_str());
-            const auto scale_error = saved_scale ? ERROR_SUCCESS : GetLastError();
-            const auto intensity = std::to_wstring(FacePlaybackIntensity());
-            const bool saved_face = WritePrivateProfileStringW(L"Playback", L"FacialExpressionIntensity",
-                intensity.c_str(), settings_file.c_str());
-            const auto face_error = saved_face ? ERROR_SUCCESS : GetLastError();
-            const auto override = GetFaceOverrideSettings();
-            const bool saved_override = WritePrivateProfileStringW(L"Playback", L"OverrideFacialExpression",
-                override->enabled ? L"1" : L"0", settings_file.c_str());
-            const auto override_error = saved_override ? ERROR_SUCCESS : GetLastError();
-            const bool saved_preset = WritePrivateProfileStringW(L"Playback", L"FacialExpressionPreset",
-                override->preset.c_str(), settings_file.c_str());
-            const auto preset_error = saved_preset ? ERROR_SUCCESS : GetLastError();
-            const bool saved_invites = WritePrivateProfileStringW(L"Display", L"PairInvitePopups",
-                PairInvitePopupsEnabled() ? L"1" : L"0", settings_file.c_str());
-            const auto invite_error = saved_invites ? ERROR_SUCCESS : GetLastError();
-            const auto pair_ping = std::to_wstring(PairRoundTripMs());
-            const bool saved_pair_ping = WritePrivateProfileStringW(L"Playback", L"PairRoundTripMs",
-                pair_ping.c_str(), settings_file.c_str());
-            const auto pair_ping_error = saved_pair_ping ? ERROR_SUCCESS : GetLastError();
+            if (!settings_writable) return;
+            const auto expression = GetFaceOverrideSettings();
+            const Setting changes[]{
+                {L"Input", L"MenuKey", std::to_wstring(menu_key.load())},
+                {L"Input", L"StopKey", std::to_wstring(stop_key.load())},
+                {L"Input", L"QuickEmoteKey", std::to_wstring(quick_key.load())},
+                {L"Input", L"GestureWheelKey", std::to_wstring(wheel_key.load())},
+                {L"Input", L"MouseSensitivity", std::to_wstring(mouse_sensitivity.load())},
+                {L"Display", L"UIScalePercent", std::to_wstring(MenuScalePercent())},
+                {L"Display", L"PairInvitePopups", PairInvitePopupsEnabled() ? L"1" : L"0"},
+                {L"Playback", L"FacialExpressionIntensity", std::to_wstring(FacePlaybackIntensity())},
+                {L"Playback", L"OverrideFacialExpression", expression->enabled ? L"1" : L"0"},
+                {L"Playback", L"FacialExpressionPreset", expression->preset},
+                {L"Playback", L"PairRoundTripMs", std::to_wstring(PairRoundTripMs())}
+            };
             std::string error;
-            if (!saved_key || !saved_stop || !saved_quick || !saved_wheel || !saved_mouse || !saved_scale || !saved_face || !saved_override ||
-                !saved_preset || !saved_invites || !saved_pair_ping) {
+            try {
+                SaveSettings(settings_file, changes);
+            } catch (const std::exception& failure) {
                 error = "Cannot save settings. Changes apply until Skyrim closes.";
-                SKSE::log::error("{} File: {}. MenuKey error={}, StopKey error={}, QuickEmoteKey error={}, GestureWheelKey error={}, MouseSensitivity error={}, "
-                    "UIScalePercent error={}, FacialExpressionIntensity error={}, OverrideFacialExpression error={}, FacialExpressionPreset error={}, "
-                    "PairInvitePopups error={}, PairRoundTripMs error={}",
-                    error, settings_file.string(), key_error, stop_error, quick_error, wheel_error, mouse_error, scale_error, face_error, override_error,
-                    preset_error, invite_error, pair_ping_error);
+                SKSE::log::error("{} {}", error, failure.what());
                 settings_dirty.store(true);
             }
             std::lock_guard lock(input_mutex);
@@ -940,10 +919,17 @@ namespace SkyEmote
         launcher.Connect("Macinbomzh.SkyEmote.Menu", "SkyEmote", label.c_str());
     }
 
-    bool InstallInput(const std::filesystem::path& ini)
+    bool InstallInput(const SettingsFile& settings, const std::filesystem::path& plugins)
     {
         if (installed) {
             return true;
+        }
+        const auto& ini = settings.path;
+        plugin_directory = plugins;
+        settings_writable = settings.error.empty();
+        if (!settings_writable) {
+            settings_error = "Cannot save settings. Changes apply until Skyrim closes.";
+            SKSE::log::error("Settings migration failed: {}", settings.error);
         }
         settings_file = ini;
         SetPairInvitePopupsEnabled(GetPrivateProfileIntW(L"Display", L"PairInvitePopups", 1, ini.c_str()) != 0);
@@ -951,11 +937,13 @@ namespace SkyEmote
             AutomaticPairRoundTripMs, ini.c_str()));
         SetPairRoundTripMs(pair_ping >= AutomaticPairRoundTripMs && pair_ping <= MaxPairRoundTripMs ?
             pair_ping : AutomaticPairRoundTripMs);
-        LoadBuiltInExpressionPresets(ini.parent_path());
-        LoadCustomExpressionPresets(settings_file.parent_path());
+        LoadBuiltInExpressionPresets(plugin_directory);
+        LoadCustomExpressionPresets(plugin_directory);
         if (BuiltInExpressionPresets().empty()) SKSE::log::warn("No bundled face presets could be loaded.");
         SKSE::log::info("Face presets loaded: bundled={} shared={}", BuiltInExpressionPresets().size(), CustomExpressionPresets()->size());
-        SKSE::log::info("Input configuration: path={} exists={}", ini.string(), GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES);
+        const auto utf8 = ini.u8string();
+        SKSE::log::info("Input configuration: path={} exists={}", std::string(utf8.begin(), utf8.end()),
+            GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES);
         wchar_t face[32]{};
         const auto length = GetPrivateProfileStringW(L"Playback", L"FacialExpressionIntensity", L"", face, 32, ini.c_str());
         if (length == 0) {

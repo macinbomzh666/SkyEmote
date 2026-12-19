@@ -44,6 +44,8 @@ def verify(archive):
     with zipfile.ZipFile(archive) as package:
         members = [entry for entry in package.infolist() if not entry.is_dir()]
         names = [entry.filename for entry in members]
+        if any(Path(name).name.lower() in {"skyemote.ini", "skyemote.favorites.json"} for name in names):
+            raise ValueError("Archive contains personal settings or favorites")
         if len(names) != len(set(names)) or set(names) != expected.keys():
             raise ValueError("Archive has duplicate, missing or unexpected runtime files")
         directories = {parent.as_posix() + "/" for name in expected

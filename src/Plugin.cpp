@@ -10,6 +10,7 @@
 #include "core/PackWarnings.h"
 #include "core/PairedEmotes.h"
 #include "core/Startup.h"
+#include "core/UserData.h"
 #include <RE/P/PlayerCharacter.h>
 #include <RE/U/UI.h>
 #include <mutex>
@@ -32,11 +33,25 @@ namespace
         SkyEmote::SetPairingReady(ready);
     }
 
+    const auto& UserSettings()
+    {
+        // Risa reads MenuKey at PostLoad, before the input hooks at DataLoaded.
+        static const auto settings = [] {
+            const auto game = std::filesystem::path(REL::Module::get().filePath().data()).parent_path();
+            const auto directory = SKSE::log::log_directory();
+            return SkyEmote::PrepareSettings(
+                directory ? *directory / L"SkyEmote/UserData/SkyEmote.ini" : std::filesystem::path{},
+                game / L"Data/SKSE/Plugins/SkyEmote.ini");
+        }();
+        return settings;
+    }
+
     void LoadGameData()
     {
         const auto game = std::filesystem::path(REL::Module::get().filePath().data()).parent_path();
         SKSE::log::info("Game directory: {}", game.string());
-        if (!SkyEmote::InstallInput(game / L"Data/SKSE/Plugins/SkyEmote.ini")) {
+        const auto plugins = game / L"Data/SKSE/Plugins";
+        if (!SkyEmote::InstallInput(UserSettings(), plugins)) {
             SKSE::log::error("Input installation failed. Menu hotkeys will be unavailable");
         }
 
@@ -45,9 +60,11 @@ namespace
         }
         auto& catalogue = SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
         SkyEmote::LoadPairedClips(game / L"Data", catalogue.errors);
-        const auto old_directory = SKSE::log::log_directory();
-        SkyEmote::LoadMenuFavorites(game / L"Data/SKSE/Plugins/SkyEmote.favorites.json",
-            old_directory ? *old_directory / L"SkyEmote/favorites.json" : std::filesystem::path{});
+        const auto directory = SKSE::log::log_directory();
+        SkyEmote::LoadMenuFavorites(
+            directory ? *directory / L"SkyEmote/UserData/SkyEmote.favorites.json" : std::filesystem::path{},
+            plugins / L"SkyEmote.favorites.json",
+            directory ? *directory / L"SkyEmote/favorites.json" : std::filesystem::path{});
         SkyEmote::LoadPackWarnings(game / L"Data");
         for (const auto& error : catalogue.errors) {
             SKSE::log::warn("Pack {} [{}]: {}", error.file, error.location, error.reason);
@@ -112,8 +129,7 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
                 message->type, message->data != nullptr, message->dataLen);
             std::lock_guard lock(startup_mutex);
             if (message->type == SKSE::MessagingInterface::kPostLoad) {
-                const auto game = std::filesystem::path(REL::Module::get().filePath().data()).parent_path();
-                SkyEmote::RegisterWithRisa(game / L"Data/SKSE/Plugins/SkyEmote.ini");
+                SkyEmote::RegisterWithRisa(UserSettings().path);
             } else if (message->type == SKSE::MessagingInterface::kDataLoaded) {
                 LoadGameData();
                 if (!SkyEmote::InstallRenderer()) SKSE::log::error("Renderer installation failed. Menu drawing will be unavailable");

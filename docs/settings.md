@@ -110,7 +110,12 @@ both of its tracks load. Keep the generated tracks local.
 
 ## Configuration
 
-Edit `Data/SKSE/Plugins/SkyEmote.ini` before starting Skyrim:
+SkyEmote stores settings in `SkyEmote.ini` under the SKSE documents folder,
+typically `Documents/My Games/Skyrim Special Edition/SKSE/SkyEmote/UserData`.
+Profiles using the same SKSE documents folder share these settings and favorites.
+On first launch SkyEmote imports an existing `Data/SKSE/Plugins/SkyEmote.ini`
+and adds defaults for missing keys. The original file stays in place.
+The user INI is editable while Skyrim is closed. Changes apply at startup.
 
 ```ini
 [Input]
@@ -123,8 +128,10 @@ MouseSensitivity=1.0
 
 [Display]
 UIScalePercent=100
+PairInvitePopups=1
 
 [Playback]
+PairRoundTripMs=-1
 FacialExpressionIntensity=85
 OverrideFacialExpression=0
 FacialExpressionPreset=smile
@@ -303,18 +310,16 @@ error in the menu, or ends Quick Emote and logs a warning. Removing a favorite
 also removes its binding. Switching away from Favorites cancels an unfinished
 binding.
 
-Favorites and their hotkeys are stored in
-`Data/SKSE/Plugins/SkyEmote.favorites.json`, beside `SkyEmote.ini`. Back up this
-file before reinstalling the mod or transferring favorites. If this file is
-absent, the plugin moves a valid previous `SkyEmote/favorites.json` from the
-SKSE log directory. The old file is removed after a successful migration. An
-existing valid new file takes precedence, and any leftover old file is deleted.
-If neither exists, an empty default file is created in the new location.
-A damaged file or failed migration is reported and never overwritten by
-subsequent favorite edits. Valid favorites and their shortcuts remain available
-if copying or legacy cleanup fails, but editing stays disabled. Repair the
-reported file or migration path and restart Skyrim to enable saving again.
-Legacy EmoteMenu favorites are untouched.
+Favorites and their hotkeys live in `SkyEmote.favorites.json` beside the
+[settings file](#configuration). On first launch SkyEmote copies existing
+favorites from `Data/SKSE/Plugins/SkyEmote.favorites.json` or, for older
+installations, `SkyEmote/favorites.json` in the SKSE documents folder.
+Migration depends on the old files still being present at first launch.
+
+Each save keeps the previous copy as `.bak`. A missing file is restored
+from its backup before trying older locations. A damaged favorites file
+stays intact and edits are disabled. Updates preserve favorites from
+temporarily unavailable packs and their assigned keys.
 
 The open menu owns a cursor input context and consumes input before forwarding
 it to downstream plugins. Plugins that intercept input earlier or read the

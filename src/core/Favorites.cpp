@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "Favorites.h"
+#include "UserData.h"
 #include <json.hpp>
 #include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <set>
 #include <stdexcept>
-#include <Windows.h>
 
 namespace SkyEmote
 {
@@ -70,26 +70,36 @@ namespace SkyEmote
         }
     }
 
-    void Favorites::Load(const std::filesystem::path& path, const std::filesystem::path& legacy)
+    void Favorites::Load(const std::filesystem::path& path, const std::filesystem::path& legacy,
+        const std::filesystem::path& original)
     {
         file = path;
         items.clear();
         hotkeys.clear();
         error.clear();
         writable = false;
-        if (file.empty()) {
-            error = "Cannot locate the user directory for favorites.";
-            return;
-        }
         auto source = file;
         std::string operation = "load favorites";
         try {
-            if (!std::filesystem::exists(file)) {
-                if (legacy.empty() || !std::filesystem::exists(legacy)) {
+            std::error_code probe_error;
+            const bool current = !file.empty() && std::filesystem::exists(file, probe_error);
+            if (!current) {
+                auto backup = file;
+                if (!file.empty()) backup += ".bak";
+                for (const auto& candidate : {backup, legacy, original}) {
+                    if (candidate.empty()) continue;
+                    std::error_code ec;
+                    if (std::filesystem::exists(candidate, ec)) {
+                        source = candidate;
+                        break;
+                    }
+                    if (ec) probe_error = ec;
+                }
+                if (source == file) {
+                    if (probe_error) throw std::system_error(probe_error);
                     writable = Save({}, {});
                     return;
                 }
-                source = legacy;
             }
             std::ifstream input(source, std::ios::binary);
             if (!input) {
@@ -101,24 +111,23 @@ namespace SkyEmote
             }
             input.close();
             auto loaded = ParseFavorites(text);
-            // Keep validated data usable even if migration cannot finish. Edits stay
-            // disabled until both the destination and legacy cleanup succeed.
+            // Even a read-only installation can supply playable favorites.
             items = std::move(loaded.items);
             hotkeys = std::move(loaded.bindings);
-            // Copy a validated legacy file before removing its source, including across drives.
-            // A valid current file takes precedence. Neither case leaves a legacy backup.
+            if (probe_error) throw std::system_error(probe_error);
             if (source != file) {
-                operation = "copy favorites to " + file.string();
-                if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path());
-                std::filesystem::copy_file(source, file, std::filesystem::copy_options::none);
-            }
-            if (!legacy.empty() && legacy != file && std::filesystem::exists(legacy)) {
-                operation = "remove legacy favorites at " + legacy.string();
-                std::filesystem::remove(legacy);
+                operation = "copy favorites into user data";
+                UserFile staging(file);
+                std::filesystem::copy_file(source, staging.Temporary());
+                std::filesystem::permissions(staging.Temporary(), std::filesystem::perms::owner_write,
+                    std::filesystem::perm_options::add);
+                staging.Commit(false);
             }
             writable = true;
         } catch (const std::exception& failure) {
-            error = "Cannot " + operation + ": " + failure.what() + ". Favorites source: " + source.string() +
+            const auto utf8 = source.u8string();
+            error = "Cannot " + operation + ": " + failure.what() + ". Favorites source: " +
+                std::string(utf8.begin(), utf8.end()) +
                 ". Repair the file or migration destination and restart Skyrim.";
         }
     }
@@ -167,27 +176,15 @@ namespace SkyEmote
             if (const auto binding = bindings.find(item); binding != bindings.end()) entry["hotkey"] = binding->second;
             json["favorites"].push_back(entry);
         }
-        auto temporary = file;
-        temporary += ".tmp";
-        std::error_code ec;
-        if (!file.parent_path().empty()) std::filesystem::create_directories(file.parent_path(), ec);
-        if (!ec) {
-            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-            const auto text = json.dump(2) + "\n";
-            output.write(text.data(), static_cast<std::streamsize>(text.size()));
+        try {
+            UserFile staging(file);
+            std::ofstream output(staging.Temporary(), std::ios::binary);
+            output.exceptions(std::ios::badbit | std::ios::failbit);
+            output << json.dump(2) << '\n';
             output.close();
-            if (output.fail()) ec = std::make_error_code(std::errc::io_error);
-        }
-        // Replace only after a complete write. A failed save keeps the previous file and UI selection.
-        if (!ec) {
-            if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
-            }
-        }
-        if (ec) {
-            error = "Cannot save favorites: " + ec.message();
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
+            staging.Commit(writable);
+        } catch (const std::exception& failure) {
+            error = "Cannot save favorites: " + std::string(failure.what());
             return false;
         }
         items = candidate;

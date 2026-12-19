@@ -59,7 +59,8 @@ namespace SkyEmote
     void SaveInputSettings();
 
     void RegisterWithRisa(const std::filesystem::path& ini);
-    bool InstallInput(const std::filesystem::path& ini);
+    struct SettingsFile;
+    bool InstallInput(const SettingsFile& settings, const std::filesystem::path& plugins);
     void SetInputReady(bool ready);
     void QueueInputUpdate(bool renderer_ready);
     void FeedMenuInput();
