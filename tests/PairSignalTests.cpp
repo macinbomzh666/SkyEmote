@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PairSignal.h"
+#include "PlayerHubPing.h"
 #include "PoseMarker.h"
 
 #include <algorithm>
@@ -68,8 +69,18 @@ namespace
 
     void CheckTiming()
     {
-        for (int ping : {0, 100, 127, 400}) {
-            const auto lead = ping * .0005;
+        // Failed automatic measurements expose the manual default without changing a chosen RTT.
+        const SkyEmote::PairPing failed{70, SkyEmote::PingSource::Failed};
+        Check(failed.Setting(-1) == 70 && failed.Setting(0) == 0 && failed.Setting(112) == 112,
+            "Fallback clears automatic mode and respects manual ping");
+        Check(SkyEmote::PairPing{}.Setting(-1) == -1 && SkyEmote::PairPing{}.milliseconds == 70,
+            "Measurement uses the default only while pending");
+        // Different pings still produce the same phase at a shared server arrival time.
+        for (int ping : {0, 70, 100, 127, 400}) {
+            const auto lead = PoseLeadSeconds(ping);
+            Check(std::abs(lead * 1000.0 - ping / 2.0) < 1e-8, "Pose lead is half the round trip");
+            Check(std::abs(PlaybackTime(1.0 - ping / 2000.0, lead).sample - 1.0) < 1e-8,
+                "Observers receive the phase for the arrival time");
             Check(PlaybackTime(-.65, lead).sample == 0., "Preroll rests on frame zero");
             Check(PlaybackTime(0., lead).sample == lead, "The first pose covers half of RTT");
             const auto last = PlaybackTime(2.49, lead);

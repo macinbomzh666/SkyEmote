@@ -29,10 +29,23 @@ keys. You can also use SkyEmote's reply buttons when its invitation reaches the
 front. Received SkyEmote invitations expire after about 25 seconds, including
 time spent waiting in the queue.
 
-Paired emotes use a shared start time and PlayerHub round-trip latency
-to keep the two roles in sync. SkyEmote also redraws matching poses on the nearby PlayerHub actor. Use automatic time on both PCs. In the
-PlayerHub tab, leave ping on automatic for supported PlayerHub builds or
-enter the round-trip time from PlayerHub. Zero disables latency compensation.
+Both partners agree on a future start time. SkyEmote advances each pose by
+half the local round-trip time so it reaches the server near the intended
+point in the animation. With a 70 ms ping, the lead is 35 ms. SkyEmote also
+redraws the nearby partner at the same point in the animation locally.
+
+In the **PlayerHub** tab, automatic ping uses PlayerHub’s own reading when
+SkyEmote recognizes the loaded DLL. If the reading is missing, SkyEmote
+can estimate ping by timing a TCP connection to the selected gateway or
+custom server. It checks for an existing game connection to that address
+first, sends no gameplay data, and waits at least 30 seconds between probes.
+A gateway estimate can be lower than the full round trip to the server.
+If both sources fail, automatic ping turns off for the session and the
+slider defaults to 70 ms. An explicit manual setting persists across sessions.
+
+The lead is capped at 200 ms. A manual ping of zero disables compensation.
+In SkyEmote.ini, `PairRoundTripMs=-1` selects automatic mode.
+
 Paired clips use their authored tracks and starting offsets. Hand contact
 can vary with character height.
 

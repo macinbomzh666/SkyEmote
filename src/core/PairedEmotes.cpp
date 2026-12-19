@@ -72,36 +72,6 @@ namespace SkyEmote
             return (static_cast<std::int64_t>(ticks.QuadPart) - unix_epoch_file_time) / 10000;
         }
 
-        std::optional<int> ReadPlayerHubRoundTripMs()
-        {
-            // PlayerHub V1 has no latency getter. Bind only to the analyzed
-            // build's CodeView record and the instruction that loads its RTT.
-            static const auto slot = []() -> const std::int64_t* {
-                const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(L"PlayerHub.dll"));
-                if (!base) return nullptr;
-                constexpr std::uintptr_t codeview_rva = 0x86A2A4;
-                constexpr std::uintptr_t latency_load_rva = 0x09F9CA;
-                constexpr std::uintptr_t latency_rva = 0x8B0260;
-                constexpr std::array<std::uint8_t, 24> codeview{
-                    0x52, 0x53, 0x44, 0x53, 0xC7, 0x75, 0x6C, 0x95, 0x22, 0xFD, 0xCD, 0x40,
-                    0xB2, 0x3F, 0xA0, 0xC5, 0xD7, 0x3B, 0x6B, 0x11, 0x14, 0, 0, 0
-                };
-                constexpr std::array<std::uint8_t, 16> getter{
-                    0x48, 0x8B, 0x3D, 0x8F, 0x08, 0x81, 0x00, 0x48, 0x8B, 0xD9, 0x48, 0x83, 0xFF, 0xFF, 0x74, 0x1E
-                };
-                const auto matches = [base](std::uintptr_t rva, const auto& expected) {
-                    auto sample = expected;
-                    return ReadProcessMemory(GetCurrentProcess(), base + rva, sample.data(), sample.size(), nullptr) &&
-                        sample == expected;
-                };
-                return matches(codeview_rva, codeview) && matches(latency_load_rva, getter) ?
-                    reinterpret_cast<const std::int64_t*>(base + latency_rva) : nullptr;
-            }();
-            std::int64_t latency;
-            if (!slot || !ReadProcessMemory(GetCurrentProcess(), slot, &latency, sizeof(latency), nullptr) || latency < 0) return {};
-            return static_cast<int>(std::min<std::int64_t>(latency, MaxPairRoundTripMs));
-        }
-
         struct Peer
         {
             RE::ActorHandle handle;
@@ -127,6 +97,7 @@ namespace SkyEmote
         std::atomic<bool> ready{false};
         std::atomic<bool> invite_popups{true};
         std::atomic<int> pair_round_trip_ms{AutomaticPairRoundTripMs};
+        std::atomic<bool> ping_visible{false};
         std::atomic<bool> active{false};
         std::atomic<bool> update_pending{false};
         std::atomic<std::uint64_t> generation{0};
@@ -927,6 +898,11 @@ namespace SkyEmote
             if (player && now >= next_scan) {
                 next_scan = now + 500ms;
                 ScanPeers(*player);
+                if (PairRoundTripMs() == AutomaticPairRoundTripMs) {
+                    UpdatePlayerHubPing(playerhub_ini, ping_visible.exchange(false) || exchange || !view.load()->peers.empty());
+                } else {
+                    ResetPlayerHubPing();
+                }
             }
             if (!exchange) {
                 if (CanSignal(player)) ListenForPair(*player, now);
@@ -1020,6 +996,8 @@ namespace SkyEmote
         incoming.clear();
         local_name.clear();
         next_scan = {};
+        ping_visible.store(false);
+        ResetPlayerHubPing();
         ready.store(value);
     }
 
@@ -1065,22 +1043,32 @@ namespace SkyEmote
         if (!paired.clips.contains(clip)) clip = paired.entries.front().code;
         auto popups = PairInvitePopupsEnabled();
         if (ImGui::Checkbox("Show paired invitation popups", &popups)) SetMenuPairInvitePopups(popups);
-        auto ping = PairRoundTripMs();
+        ping_visible.store(true);
+        const auto sample = AutomaticPing();
+        auto ping = sample.Setting(PairRoundTripMs());
         bool automatic = ping == AutomaticPairRoundTripMs;
         if (ImGui::Checkbox("Read PlayerHub ping automatically", &automatic)) {
-            ping = automatic ? AutomaticPairRoundTripMs : ReadPlayerHubRoundTripMs().value_or(0);
+            if (automatic) RetryPlayerHubPing();
+            ping = automatic ? AutomaticPairRoundTripMs : sample.CompensationMs();
             SetMenuPairRoundTripMs(ping);
             SaveInputSettings();
         }
         if (automatic) {
-            if (const auto live = ReadPlayerHubRoundTripMs()) ImGui::Text("PlayerHub ping: %d ms", *live);
-            else ImGui::TextUnformatted("Live ping unavailable. Uncheck automatic to enter it manually.");
+            switch (sample.source) {
+            case PingSource::PlayerHub: ImGui::Text("PlayerHub ping: %d ms", sample.milliseconds); break;
+            case PingSource::Gateway: ImGui::Text("Estimated gateway ping: %d ms", sample.milliseconds); break;
+            case PingSource::Pending:
+            case PingSource::Failed: ImGui::TextUnformatted("Measuring ping..."); break;
+            case PingSource::Offline: ImGui::TextUnformatted("PlayerHub disconnected"); break;
+            }
         } else {
             if (ImGui::SliderInt("PlayerHub ping", &ping, 0, MaxPairRoundTripMs, "%d ms", ImGuiSliderFlags_AlwaysClamp))
                 SetMenuPairRoundTripMs(ping);
             if (ImGui::IsItemDeactivatedAfterEdit()) SaveInputSettings();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the RTT shown by PlayerHub. Ctrl-click for an exact value. 0 turns off compensation.");
         }
+        const int rtt = automatic ? sample.CompensationMs() : ping;
+        if (rtt > 0 && (!automatic || sample.source == PingSource::Gateway || sample.source == PingSource::PlayerHub))
+            ImGui::Text("Animation lead: %.1f ms", 1000.0 * Pairing::PoseLeadSeconds(rtt));
         ImGui::BeginDisabled(snapshot->busy);
         if (ImGui::BeginCombo("Nearby peer", selected == snapshot->peers.end() ? "Select a peer" : selected->name.c_str())) {
             for (const auto& entry : snapshot->peers) {
@@ -1182,8 +1170,8 @@ namespace SkyEmote
     double PairedUplinkSeconds()
     {
         const auto configured = PairRoundTripMs();
-        const auto ping = configured == AutomaticPairRoundTripMs ? ReadPlayerHubRoundTripMs().value_or(0) : configured;
-        return 0.0005 * ping;
+        const auto ping = configured == AutomaticPairRoundTripMs ? AutomaticPing().CompensationMs() : configured;
+        return Pairing::PoseLeadSeconds(ping);
     }
 
     bool PairInvitePopupVisible()

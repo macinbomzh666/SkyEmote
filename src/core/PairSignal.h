@@ -38,6 +38,13 @@ namespace SkyEmote::Pairing
         double sample;
     };
 
+    // PlayerHub samples the current pose at send time. Advance it to the
+    // expected arrival time, assuming roughly symmetric network travel.
+    inline double PoseLeadSeconds(int round_trip_ms)
+    {
+        return 0.0005 * round_trip_ms;
+    }
+
     inline PairTime PlaybackTime(double elapsed, double uplink)
     {
         // Pose sampling can lead the clock. One-shots finish at the agreed time.

@@ -6,7 +6,7 @@
 
 namespace PlayerHubAPI
 {
-    // PlayerHub 3.2.0 publishes this two-slot Windows ABI as interface version 1.
+    // PlayerHub 3.2 and 3.3 publish this two-slot Windows ABI as interface version 1.
     using PoseWindowHold = std::uint32_t;
 
     class IVPlayerHub1

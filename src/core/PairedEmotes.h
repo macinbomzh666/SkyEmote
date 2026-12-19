@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Pack.h"
+#include "PlayerHubPing.h"
 
 namespace SkyEmote
 {
@@ -16,8 +17,6 @@ namespace SkyEmote
     void ClearPairInviteKeys();
     bool PairInvitePopupsEnabled();
     void SetPairInvitePopupsEnabled(bool enabled);
-    inline constexpr int AutomaticPairRoundTripMs = -1;
-    inline constexpr int MaxPairRoundTripMs = 400;
     int PairRoundTripMs();
     double PairedUplinkSeconds();
     void SetPairRoundTripMs(int milliseconds);
