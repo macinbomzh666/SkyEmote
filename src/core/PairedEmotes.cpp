@@ -4,6 +4,7 @@
 #include "DirectPose.h"
 #include "Input.h"
 #include "Pack.h"
+#include "PairClock.h"
 #include "PairSignal.h"
 #include "Playback.h"
 #include "PlayerHubAPI.h"
@@ -56,10 +57,7 @@ namespace SkyEmote
             return found != paired.entries.end() ? *found : missing;
         }
 
-        std::chrono::milliseconds UtcMilliseconds()
-        {
-            return std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-        }
+        using PairClock::UtcMilliseconds;
 
         std::int64_t WindowsUtcMilliseconds()
         {
@@ -83,6 +81,7 @@ namespace SkyEmote
         struct View
         {
             std::vector<Peer> peers;
+            std::optional<int> clock_offset_ms;
             std::string status;
             bool busy{};
             std::string prompt;
@@ -145,7 +144,6 @@ namespace SkyEmote
             Clock::time_point retry_at{};
             Clock::time_point accepted_at{};
             unsigned retries{};
-            bool estimated{};
             float formation_scale{1.0F};
             std::optional<PoseClip> clip;
             std::shared_ptr<const PoseClip> partner_clip;
@@ -200,8 +198,6 @@ namespace SkyEmote
             }
             updated->popup = LiveInvitation(*updated) && PairInvitePopupsEnabled() && PairInviteShortcutsAvailable();
             updated->ticket = PublishInvitation(*updated, updated->popup);
-            if (exchange && exchange->paired && exchange->paired->estimated)
-                status += " Clocks may differ. Using estimated timing.";
             updated->status = std::move(status);
             SKSE::log::info("PlayerHub pair: {}", updated->status);
             view.store(std::move(updated));
@@ -259,6 +255,10 @@ namespace SkyEmote
         void ScanPeers(RE::PlayerCharacter& player)
         {
             auto updated = std::make_shared<View>(*view.load());
+            const auto offset = PairClock::Poll();
+            updated->clock_offset_ms = offset.transform([](auto value) {
+                return static_cast<int>(std::chrono::round<std::chrono::milliseconds>(value).count());
+            });
             updated->peers.clear();
             if (auto* cell = player.GetParentCell()) {
                 cell->ForEachReferenceInRange(player.GetPosition(), PairRadius, [&](RE::TESObjectREFR* reference) {
@@ -855,9 +855,6 @@ namespace SkyEmote
                 }
                 pair.message = *message;
                 pair.start = local_now + plan.delay;
-                pair.estimated = plan.estimated;
-                if (pair.estimated) RE::SendHUDMessage::ShowHUDMessage(
-                    "SkyEmote: Clocks may differ. Trying an approximate start. Sync both PCs for better timing.");
                 pair.guest = *target;
                 player.SetPosition(target->position, true);
                 player.SetHeading(target->heading);
@@ -1066,9 +1063,11 @@ namespace SkyEmote
                 SetMenuPairRoundTripMs(ping);
             if (ImGui::IsItemDeactivatedAfterEdit()) SaveInputSettings();
         }
-        const int rtt = automatic ? sample.CompensationMs() : ping;
-        if (rtt > 0 && (!automatic || sample.source == PingSource::Gateway || sample.source == PingSource::PlayerHub))
-            ImGui::Text("Animation lead: %.1f ms", 1000.0 * Pairing::PoseLeadSeconds(rtt));
+        if (const auto offset = snapshot->clock_offset_ms) {
+            if (std::abs(*offset) < 10) ImGui::TextUnformatted("Your clock is in sync.");
+            else ImGui::TextWrapped("Paired timing adjusts for your clock being %d ms %s.",
+                std::abs(*offset), *offset < 0 ? "ahead" : "behind");
+        }
         ImGui::BeginDisabled(snapshot->busy);
         if (ImGui::BeginCombo("Nearby peer", selected == snapshot->peers.end() ? "Select a peer" : selected->name.c_str())) {
             for (const auto& entry : snapshot->peers) {

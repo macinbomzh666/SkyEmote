@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PairSignal.h"
+#include "PairClock.h"
 #include "PlayerHubPing.h"
 #include "PoseMarker.h"
 
@@ -87,6 +88,92 @@ namespace
             Check(last.elapsed < 2.5 && last.sample == last.elapsed + lead, "Latency cannot finish a clip early");
             Check(AdjustLead(lead, .4, .5) <= lead + .01 && AdjustLead(lead, 0., .5) >= lead - .01,
                 "A ping spike changes playback smoothly");
+        }
+    }
+
+    void CheckPairClock()
+    {
+        using namespace SkyEmote::PairClock;
+        using std::chrono::abs;
+        // Unix epoch plus half a second in NTP's unsigned 32.32 wire format.
+        const auto request = Request(500ms);
+        const std::array<std::uint8_t, 8> expected{0x83, 0xaa, 0x7e, 0x80, 0x80, 0, 0, 0};
+        Check(request[0] == 0x23 && std::equal(expected.begin(), expected.end(), request.begin() + 40),
+            "Incorrect SNTP epoch, fraction or byte order");
+
+        // A 40 ms outbound trip, 5 ms processing and 40 ms return straddle the 2036 rollover.
+        const Reading sent{2085978496s - 60ms, Clock::time_point{}};
+        const Reading received{sent.utc + 85ms, sent.steady + 85ms};
+        auto reply = [&](Micros offset) {
+            Packet bytes{};
+            bytes[0] = 0x24;
+            bytes[1] = 2;
+            const auto put = [&](int at, Micros time) {
+                const auto stamp = Request(time);
+                std::copy_n(stamp.begin() + 40, 8, bytes.begin() + at);
+            };
+            put(24, sent.utc);
+            put(32, sent.utc + 40ms + offset);
+            put(40, sent.utc + 45ms + offset);
+            return bytes;
+        };
+        for (auto skew : {0ms, -22345ms, 11123ms}) {
+            auto sample = Decode(reply(skew), sent, received);
+            Check(sample && abs(sample->offset - skew) <= 1us && abs(sample->delay - 80ms) <= 1us,
+                "SNTP must subtract processing time and preserve the offset sign");
+        }
+        const auto valid = reply(0ms);
+        const auto asymmetric = Decode(valid, sent, {received.utc + 20ms, received.steady + 20ms});
+        Check(asymmetric && abs(asymmetric->offset + 10ms) <= 1us, "Asymmetric travel time uses the midpoint");
+        for (auto [index, value] : {std::pair{0, 0xe4}, {0, 0x23}, {1, 0}, {1, 16}, {24, 1}, {32, 1}, {40, 1}}) {
+            auto invalid = valid;
+            invalid[index] = static_cast<std::uint8_t>(value);
+            Check(!Decode(invalid, sent, received), "Invalid server reply was accepted");
+        }
+        Check(!Decode(std::span(valid).first(47), sent, received) &&
+            !Decode(reply(25h), sent, received) && !Decode(valid, sent, {received.utc + 1s, received.steady}) &&
+            !Decode(valid, sent, {received.utc + 1s, received.steady + 1s}),
+            "Reject truncated packets, implausible offsets, clock steps and slow replies");
+
+        // Only fresh, consistent samples can affect an upcoming start.
+        const auto later = [&](Micros elapsed) {
+            return Reading{received.utc + elapsed, received.steady + elapsed};
+        };
+        Correction correction;
+        correction.Observe({Sample{received, -3s, 5ms}});
+        Check(!correction.Offset(received), "One sample cannot change the clock");
+        correction.Observe({Sample{later(16s), 2020ms, 85ms}});
+        Check(!correction.Offset(later(16s)), "Contradictory offsets must not be applied");
+        correction.Observe({Sample{later(32s), 2s, 40ms}});
+        Check(correction.Offset(later(33s)) == 2s && !correction.Offset(later(31min)) &&
+            !correction.Offset({received.utc + 35s, received.steady + 33s}),
+            "Prefer the faster sample and discard stale or stepped clocks");
+
+        Correction fallback;
+        fallback.Observe({std::nullopt, std::nullopt, Sample{received, 240ms, 15ms}});
+        fallback.Observe({Sample{later(16s), 239ms, 2ms}});
+        Check(!fallback.Offset(later(16s)), "Do not mix providers when confirming the clock");
+        fallback.Observe({std::nullopt, std::nullopt, Sample{later(32s), 242ms, 26ms}});
+        Check(fallback.Offset(later(32s)) == 240ms, "Two agreeing fallback replies survive a middle outlier");
+
+        Correction multiple;
+        multiple.Observe({Sample{received, -240ms, 150ms}, Sample{received, -251ms, 12ms}});
+        multiple.Observe({Sample{later(16s), -242ms, 145ms}, Sample{later(16s), -249ms, 16ms}});
+        Check(multiple.Offset(later(16s)) == -251ms, "Prefer the fastest confirmed provider without averaging");
+
+        // 1.6.1 reads UTC directly. Correct the other PC's two-second error in either role.
+        const auto corrected = std::chrono::floor<std::chrono::milliseconds>(*correction.Offset(later(33s)));
+        constexpr auto utc = 655353ms;
+        for (bool corrected_inviter : {false, true}) {
+            const auto host = corrected_inviter ? utc - 2s + corrected : utc;
+            const auto guest = corrected_inviter ? utc : utc - 2s + corrected;
+            const auto tick = PairStartTick(host + PairStartLead);
+            const PairMessage proposal{PairKind::Start, Clip::Waltz, 123, 456, tick};
+            const auto decoded = DecodePairMessage(EncodePairMessage(proposal));
+            Check(decoded == proposal, "Cross-version proposal changed on the wire");
+            const auto plan = PlanStart(decoded->start_tick, guest + 900ms, 1800ms);
+            Check(!plan.estimated && plan.delay + 900ms == PairStartLead - host % 10ms,
+                "Mixed versions chose different deadlines across tick rollover");
         }
     }
 
@@ -294,6 +381,7 @@ int main()
     CheckMarkers();
     CheckTranslation();
     CheckTiming();
+    CheckPairClock();
     CheckPairedMessages();
     Check(!PlaysAlternatePart(false, true) && PlaysAlternatePart(false, false) &&
         PlaysAlternatePart(true, true) && !PlaysAlternatePart(true, false),

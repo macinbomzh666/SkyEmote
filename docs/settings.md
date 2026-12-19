@@ -54,10 +54,20 @@ The invitee’s actor still settles on the local terrain. On a slope, the
 shared pose can appear above or below that terrain. Authored lifts and
 steps keep their vertical motion.
 
+With paired emotes available, SkyEmote checks UTC in the background over
+UDP port 123. Each round queries Google (`time.google.com`), Cloudflare
+(`time.cloudflare.com`) and Tencent (`ntp.tencent.com`) in that order.
+SkyEmote uses the fastest reading confirmed by another reply from the
+same service. It adjusts future paired starts without changing Windows time.
+The **PlayerHub** tab shows the clock status below the ping.
+Checks repeat about every 15 minutes. Without a fresh estimate SkyEmote
+silently uses the PC clock. SkyEmote 1.6.1 can still invite and accept
+in either direction and uses its own PC clock.
+
 If a message goes missing, SkyEmote retries while the handshake still has
-time. If the start time looks inconsistent, the invitee sees a clock warning
-and tries a local countdown. Both players still need to confirm the start.
-Timing may drift on a retry. Sync both system clocks for best results.
+time. If the start time looks inconsistent, the invitee tries a local
+countdown. Both players still need to confirm the start.
+Timing may drift on a retry.
 For troubleshooting, compare the matching `invite` numbers under
 `Pair timing` in both SkyEmote logs.
 
