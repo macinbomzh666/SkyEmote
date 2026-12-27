@@ -245,6 +245,8 @@ namespace
         }
         // All four finishers fit in the original four-bit selector.
         for (const auto& candidate : candidates) {
+            Check(candidate.pack_name == "Base" && candidate.pack == "playerhub-paired",
+                "The Base pack must keep its installed clip path");
             for (const bool alternate : {false, true}) {
                 if (alternate && candidate.other.empty()) continue;
                 const PairMessage offer{PairKind::Invite, candidate.code, invite, accept, 0, alternate};

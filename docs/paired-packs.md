@@ -39,7 +39,7 @@ All shown fields are required. Use a unique pack ID and unique dance IDs
 within the pack. IDs and clip stems start with a lowercase ASCII letter and
 may contain lowercase letters, digits, dots, underscores and hyphens.
 Use a valid folder name without a trailing dot for the pack. SkyEmote
-reserves `playerhub-paired` for the built-in pairs. Display names may be
+reserves `playerhub-paired` for the built-in **Base** pack. Display names may be
 translated.
 
 - The optional `"roles": ["Right", "Left"]` field replaces the two default

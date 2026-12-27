@@ -85,7 +85,7 @@ namespace SkyEmote::Pairing
         bool loop = false;
         bool alternate_leads = false;
         std::string pack = "playerhub-paired";
-        std::string pack_name = "PlayerHub";
+        std::string pack_name = "Base";
         std::array<std::string, 2> roles{};
         std::optional<HeightFit> height_fit{};
     };

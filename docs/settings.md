@@ -129,7 +129,7 @@ For troubleshooting, compare the matching `invite` numbers under
 
 When more than one pack is available, choose **Paired pack** in the
 **Paired** tab, then **Paired emote** and **Actor’s part**. The
-**PlayerHub** pack contains the original paired emotes, dances and finishers.
+**Base** pack contains the original paired emotes, dances and finishers.
 Use a broad, flat area for traveling steps and lifts.
 
 For online invitations, both players need SkyEmote 1.6 or newer and the same
