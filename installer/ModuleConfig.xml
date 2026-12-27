@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>SkyEmote</moduleName>
+  <requiredInstallFiles>
+    <folder source="Core" destination="" priority="0" />
+  </requiredInstallFiles>
+  <installSteps order="Explicit">
+    <installStep name="Animation Packs">
+      <optionalFileGroups order="Explicit">
+        <group name="Optional packs" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="FFXIV">
+              <description>Adds solo animations from Final Fantasy XIV.</description>
+              <image path="fomod/ffxiv.png" />
+              <files><folder source="FFXIV" destination="" priority="0" /></files>
+              <typeDescriptor><type name="Optional" /></typeDescriptor>
+            </plugin>
+            <plugin name="Ballroom">
+              <description>Paired emotes. Thanks to shadowman2777 for the great mod. WIP: adjusting these dances for skyemote
+
+Please endorse the original mod at https://www.nexusmods.com/skyrimspecialedition/mods/107722?tab=videos</description>
+              <image path="fomod/ballroom.png" />
+              <files><folder source="Ballroom" destination="" priority="0" /></files>
+              <typeDescriptor><type name="Optional" /></typeDescriptor>
+            </plugin>
+            <plugin name="Gangnam Style">
+              <description>Paired emotes from the great mod by Casualmods and MotionMakerDiva.
+
+Please endorse the original mod at https://www.nexusmods.com/skyrim/mods/24875</description>
+              <image path="fomod/gangnam.png" />
+              <files><folder source="Gangnam Style" destination="" priority="0" /></files>
+              <typeDescriptor><type name="Optional" /></typeDescriptor>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+</config>
