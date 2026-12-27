@@ -56,6 +56,11 @@ int main()
         Check(samples[0].translation[0] == 10.0F, "Loop failed to wrap");
         pose->Sample(3.0, false, samples);
         Check(samples[0].translation[0] == 20.0F, "One-shot failed to clamp");
+        // Moving back through zero wraps loops and holds one-shots at the first frame.
+        pose->Sample(-4.5, true, samples);
+        Check(samples[0].translation[0] == 15.0F, "Reverse loop failed to wrap");
+        pose->Sample(-0.5, false, samples);
+        Check(samples[0].translation[0] == 0.0F, "Reverse one-shot failed to clamp");
         for (const auto& bad : {Clip().substr(0, 20), Clip().substr(0, Clip().size() - 1),
             Clip() + 'x', Clip(std::numeric_limits<float>::quiet_NaN())}) {
             std::istringstream input(bad);

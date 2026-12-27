@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Pack.h"
+#include "GraphPlaybackRate.h"
 #include "StateSequence.h"
 
 #include <fstream>
@@ -47,6 +48,13 @@ namespace
 int main(int argc, char** argv)
 {
     try {
+        // Pandora packs can match by generator name or by the exact HKX filename stem.
+        using SkyEmote::MatchesGraphClip;
+        Check(MatchesGraphClip("EMFF_Dance", "EMFF_Dance", "Animations/dance.hkx"), "Generator name did not match");
+        Check(MatchesGraphClip("GS1", "GS1 Generator", "Animations\\GSPoser\\gs1.HKX"), "HKX stem did not match");
+        Check(!MatchesGraphClip("GS1", "GS10", "Animations/GS10.hkx"), "Similar event matched the wrong clip");
+        Check(!MatchesGraphClip("GS1", "Idle", "Animations/GS1/idle.hkx"), "Directory name matched the wrong clip");
+
         // Parse the bundled examples and preserve their native playback classifications.
         Check(argc == 2, "Expected the bundled manifest path");
         std::ifstream input(argv[1], std::ios::binary);

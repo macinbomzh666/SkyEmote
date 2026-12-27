@@ -83,7 +83,8 @@ namespace SkyEmote
 
     void PoseClip::Sample(double elapsed, bool loop, std::span<PoseSample> output) const
     {
-        const auto time = loop ? std::fmod(elapsed, seconds) : std::min<double>(elapsed, seconds);
+        auto time = loop ? std::fmod(elapsed, seconds) : std::clamp(elapsed, 0.0, double(seconds));
+        if (time < 0.0) time += seconds;
         const auto frame = time / seconds * (frames - 1);
         const auto first = static_cast<unsigned>(frame);
         const auto next = std::min(first + 1, frames - 1);
