@@ -472,6 +472,34 @@ namespace SkyEmote
             return {};
         }
 
+        bool StanceReady(RE::Actor& actor, bool draw)
+        {
+            const auto wanted = draw ? RE::WEAPON_STATE::kDrawn : RE::WEAPON_STATE::kSheathed;
+            const auto* state = actor.AsActorState();
+            return state && state->GetWeaponState() == wanted;
+        }
+
+        std::expected<bool, const char*> PrepareWeaponStance(Playback& playback, RE::Actor& actor, double delta)
+        {
+            const auto weapon = actor.AsActorState()->GetWeaponState();
+            const bool stable = weapon == RE::WEAPON_STATE::kDrawn || weapon == RE::WEAPON_STATE::kSheathed;
+            const bool ready = StanceReady(actor, playback.paired_drawn);
+            if (!ready && playback.npc_stance.elapsed == 0.0) LogNpcAction(actor, "correcting weapon stance");
+            switch (playback.npc_stance.Update(ready, stable, delta)) {
+            case NpcStance::Result::Ready:
+                return true;
+            case NpcStance::Result::Request:
+                actor.DrawWeaponMagicHands(playback.paired_drawn);
+                break;
+            case NpcStance::Result::Timeout:
+                LogNpcAction(actor, "weapon timeout");
+                return std::unexpected("A weapon transition did not finish.");
+            case NpcStance::Result::Wait:
+                break;
+            }
+            return false;
+        }
+
         // Run menu requests through SKSE so the render thread never accesses actors.
         // The session check prevents a request from running after another character/save loads.
         template <class Action>
@@ -747,6 +775,44 @@ namespace SkyEmote
             }
             // WantToDraw/Drawing must finish before requesting sheathing. WantToSheathe/
             // Sheathing already belong to Skyrim, so neither command nor reset is sent.
+        }
+
+        std::expected<bool, const char*> PrepareNpcForPlayback(Playback& playback, RE::Actor& actor, double delta)
+        {
+            if (actor.IsOnMount() || actor.AsActorState()->IsSwimming()) {
+                return std::unexpected("The NPC is mounted or swimming.");
+            }
+            const bool furniture = InFurniture(actor);
+            if (playback.phase != Phase::PreparingNpc && furniture) {
+                LogNpcAction(actor, "entered furniture");
+                return std::unexpected("The NPC returned to furniture.");
+            }
+            const auto* package = playback.phase == Phase::PreparingNpc ? actor.GetCurrentPackage() : nullptr;
+            const bool getting_up = package && package->packData.packType == RE::PACKAGE_TYPE::kGetUpFromChairBed;
+            if (furniture || getting_up) {
+                const auto sit = actor.AsActorState()->GetSitSleepState();
+                const bool can_leave = sit == RE::SIT_SLEEP_STATE::kIsSitting ||
+                    sit == RE::SIT_SLEEP_STATE::kIsSleeping || (sit == RE::SIT_SLEEP_STATE::kNormal && playback.elapsed >= 0.4);
+                if (!getting_up && !InterruptPackage(actor) && !playback.requested_furniture_exit && can_leave) {
+                    playback.requested_furniture_exit = true;
+                    SKSE::log::debug("NPC emote requested furniture exit: actor={:08X} sitSleepState={}",
+                        actor.GetFormID(), static_cast<unsigned>(sit));
+                    actor.InitiateGetUpPackage();
+                }
+                if (playback.elapsed < 6.0) return false;
+                LogNpcAction(actor, "furniture timeout");
+                return std::unexpected("The NPC did not finish leaving furniture.");
+            }
+            const auto held = KeepNpcPackage(playback, actor, delta);
+            if (!held || !*held) return held;
+            playback.npc_conversation.Hold(actor);
+            if (playback.phase == Phase::PreparingNpc) {
+                playback.phase = Phase::WaitingForWeapon;
+                playback.elapsed = 0.0;
+            }
+            // Graph idles can draw props during their own entry.
+            if (!playback.Direct() && (playback.phase == Phase::Sequence || playback.phase == Phase::Playing)) return true;
+            return PrepareWeaponStance(playback, actor, delta);
         }
 
         void FinishDirectPlayback(RE::PlayerCharacter& player, double seconds, Clock::time_point now)
@@ -1181,9 +1247,7 @@ namespace SkyEmote
 
     bool PairedStanceReady(RE::PlayerCharacter& player, bool draw)
     {
-        const auto wanted = draw ? RE::WEAPON_STATE::kDrawn : RE::WEAPON_STATE::kSheathed;
-        const auto* state = player.AsActorState();
-        return state && state->GetWeaponState() == wanted;
+        return StanceReady(player, draw);
     }
 
     bool StartPairedPlayback(std::string name, PlaybackOptions options, PoseClip clip, Clock::time_point start,
