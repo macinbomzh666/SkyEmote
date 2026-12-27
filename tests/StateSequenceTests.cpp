@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "StateSequence.h"
 #include "PlaybackWindow.h"
+#include "ActorTarget.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -20,6 +21,30 @@ int main()
 {
     using namespace SkyEmote;
     try {
+        // Solo selections and stops supersede commands only for the same actor.
+        ActorRequests requests;
+        constexpr ActorTarget actor_a = 41;
+        constexpr ActorTarget actor_b = 42;
+        const auto player_play = requests.Issue(PlayerTarget);
+        const auto npc_play = requests.Issue(actor_a);
+        const auto npc_stop = requests.Issue(actor_a);
+        Check(requests.Current(PlayerTarget, player_play) && !requests.Current(actor_a, npc_play) &&
+            requests.Current(actor_a, npc_stop), "Stopping an NPC changed the player's command");
+
+        // A pair is current only while both participants still want it.
+        const auto pair = requests.Issue(actor_a, actor_b);
+        Check(requests.Current(actor_a, pair, actor_b), "Local pair did not reserve both actors");
+        const auto other_pair = requests.Issue(PlayerTarget, actor_b);
+        Check(!requests.Current(actor_a, pair, actor_b) && requests.Current(PlayerTarget, other_pair, actor_b),
+            "A replacement pair left an obsolete pair current");
+        requests.Retire(actor_b);
+        Check(!requests.Current(PlayerTarget, other_pair, actor_b), "A pair survived its NPC leaving the roster");
+        const auto stop_all = requests.CancelAll();
+        Check(stop_all > other_pair && !requests.Current(actor_a, pair) && !requests.Current(PlayerTarget, other_pair),
+            "Stop all left earlier commands current");
+        const auto after_stop = requests.Issue(actor_b);
+        Check(after_stop > stop_all && requests.Current(actor_b, after_stop), "Stop all invalidated a later command");
+
         struct TestHub
         {
             unsigned grant{}, opened{}, closed{}, last{};
@@ -57,6 +82,8 @@ int main()
         HeldState reading{"vanilla", "Reading", {}};
         plan = PlanStateSequence("Page", page, reading);
         Check(plan.reuse && plan.steps.size() == 1 && plan.steps[0].event == "Page", "Reading replayed its entry");
+        Check(PlanStateSequence("Page", page, {}).steps.front().event == "Read",
+            "A standing actor skipped setup while another actor was reading");
 
         // Matching labels/events in another pack must not share graph state.
         plan = PlanStateSequence("Page", page, {"other", "Reading", EnteringState{{"Read", 3.0, "Reading"}, 1.0, true}});
