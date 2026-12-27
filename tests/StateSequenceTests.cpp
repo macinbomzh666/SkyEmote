@@ -2,8 +2,11 @@
 #include "StateSequence.h"
 #include "PlaybackWindow.h"
 #include "ActorTarget.h"
+#include "NpcMovement.h"
 #include <iostream>
 #include <stdexcept>
+
+namespace RE { class Actor {}; class NiAVObject {}; class TESPackage {}; }
 
 namespace
 {
@@ -44,6 +47,65 @@ int main()
             "Stop all left earlier commands current");
         const auto after_stop = requests.Issue(actor_b);
         Check(after_stop > stop_all && requests.Current(actor_b, after_stop), "Stop all invalidated a later command");
+
+        // Holds are scoped to the current actor and model, even if an address is reused.
+        NpcMovementHolds holds;
+        const RE::Actor first, second;
+        const RE::NiAVObject first_model, second_model;
+        holds.Add(&first, actor_a, &first_model);
+        holds.Add(&second, actor_b, &second_model);
+        Check(holds.Contains(&first, actor_a, &first_model) &&
+            !holds.Contains(&first, actor_b, &first_model) && !holds.Contains(&first, actor_a, &second_model),
+            "An old hold applied to a different actor or rebuilt model");
+        holds.Remove(&first);
+        Check(!holds.Contains(&first, actor_a, &first_model) && holds.Contains(&second, actor_b, &second_model),
+            "Releasing one hold affected another actor");
+        holds.Clear();
+        Check(holds.Empty() && !holds.Contains(&second, actor_b, &second_model), "A hold survived the reload reset");
+
+        // A replaced package or model immediately stops filtering native actions.
+        const RE::TESPackage owned, foreign;
+        NpcActionHold hold{actor_a, &first_model, &owned, false};
+        Check(hold.Blocks(actor_a, &first_model, &owned, {}) &&
+            hold.Blocks(actor_a, &first_model, &owned, true) && !hold.Blocks(actor_a, &first_model, &owned, false),
+            "A sheathed actor must reject dialogue and drawing but allow sheathing");
+        Check(!hold.Blocks(actor_b, &first_model, &owned, {}) && !hold.Blocks(actor_a, &second_model, &owned, {}) &&
+            !hold.Blocks(actor_a, &first_model, &foreign, {}) && !hold.Blocks(actor_a, &first_model, nullptr, true),
+            "NPC filtering survived replacement or save detachment");
+        hold.drawn = true;
+        Check(hold.Blocks(actor_a, &first_model, &owned, false) && !hold.Blocks(actor_a, &first_model, &owned, true),
+            "Drawn pair role allowed sheathing");
+        hold.drawn.reset();
+        Check(!hold.Blocks(actor_a, &first_model, &owned, true) && hold.Blocks(actor_a, &first_model, &owned, {}),
+            "Native idle prop drawing was filtered");
+
+        // Renew only the short delay we add. Stop must preserve longer native cooldowns.
+        NpcTalkDelay talk;
+        float timer = 0.2F;
+        talk.Hold(timer);
+        Check(timer == 0.5F, "Imminent proximity greeting was allowed");
+        timer -= 0.1F;
+        talk.Hold(timer);
+        talk.Release(timer);
+        Check(timer > 0.09F && timer < 0.11F, "Release lost the original remaining greeting delay");
+        timer = -0.2F;
+        talk.Hold(timer);
+        talk.Release(timer);
+        Check(timer == 0.0F, "An expired greeting stayed blocked after Stop");
+        talk.Hold(timer);
+        timer = 5.0F;
+        talk.Release(timer);
+        Check(timer == 5.0F, "Release overwrote a new engine cooldown");
+        // A pending or repeated transition must neither spam commands nor end a pose immediately.
+        NpcStance stance;
+        using Step = NpcStance::Result;
+        Check(stance.Update(false, false, 0.25) == Step::Wait &&
+            stance.Update(false, true, 0.25) == Step::Request &&
+            stance.Update(false, true, 0.25) == Step::Wait &&
+            stance.Update(false, true, 0.25) == Step::Request, "Incorrect weapon transition retry");
+        Check(stance.Update(true, true, 0.1) == Step::Ready &&
+            stance.Update(false, true, 0.1) == Step::Request, "A second stance change was ignored");
+        Check(stance.Update(false, false, 3.9) == Step::Timeout, "A stalled NPC weapon transition never timed out");
 
         struct TestHub
         {
