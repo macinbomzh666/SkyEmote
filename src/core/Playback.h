@@ -66,7 +66,9 @@ namespace SkyEmote
         std::chrono::steady_clock::time_point start, double uplink_seconds,
         RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip,
         Pairing::Part part, bool draw, std::optional<float> plane_z);
-    void QueueStop();
+    void QueueStop(ActorTarget target = PlayerTarget);
+    void QueueStopAll(ActorTarget selected = PlayerTarget);
+    void SetAnimationRate(ActorTarget target, int tenths);
     inline constexpr unsigned DefaultFacePlaybackIntensity = 85;
     inline constexpr unsigned MaxFacePlaybackIntensity = 150;
     unsigned FacePlaybackIntensity();
