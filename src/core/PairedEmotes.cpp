@@ -245,9 +245,7 @@ namespace SkyEmote
 
         bool LikelyPeer(RE::Actor& actor, const RE::PlayerCharacter& player)
         {
-            const auto* base = actor.GetActorBase();
-            return &actor != &player && actor.IsDynamicForm() && base && base->IsDynamicForm() &&
-                actor.IsActivationBlocked() && actor.Is3DLoaded() && !actor.IsDead() &&
+            return &actor != &player && IsPlayerHubPeer(actor) && actor.Is3DLoaded() && !actor.IsDead() &&
                 actor.GetParentCell() == player.GetParentCell() &&
                 (actor.GetPosition() - player.GetPosition()).SqrLength() <= PairRadius * PairRadius;
         }
@@ -310,6 +308,23 @@ namespace SkyEmote
             return {actor.GetPosition(), actor.GetAngleZ()};
         }
 
+        RE::NiPoint3 Forward(float heading)
+        {
+            return {std::sin(heading), std::cos(heading), 0.0F};
+        }
+
+        PairAnchor InFrontOf(const PairAnchor& anchor)
+        {
+            constexpr float distance = 96.0F;
+            return {anchor.position + Forward(anchor.heading) * distance, anchor.heading};
+        }
+
+        void PlaceActor(RE::Actor& actor, const PairAnchor& target)
+        {
+            actor.SetPosition(target.position, true);
+            actor.SetHeading(target.heading);
+        }
+
         bool NearAnchor(const RE::Actor& actor, const PairAnchor& anchor)
         {
             const auto delta = actor.GetPosition() - anchor.position;
@@ -352,21 +367,19 @@ namespace SkyEmote
             exchange->deadline = now + stance_wait;
         }
 
-        PairAnchor GuestTarget(const PairedRun& pair)
+        PairAnchor GuestTarget(const Candidate& def, const PairAnchor& host, float formation_scale, bool alternate)
         {
-            const auto& def = Definition(pair.message.clip);
-            const auto& host = pair.host;
             auto right = def.right;
             auto forward = def.forward;
             auto turn = def.turn * std::numbers::pi_v<float> / 180.0F;
-            if (pair.message.alternate_role) {
+            if (alternate) {
                 // Swapping roles inverts the transform from the first part to the second.
                 right = -def.right * std::cos(turn) + def.forward * std::sin(turn);
                 forward = -def.forward * std::cos(turn) - def.right * std::sin(turn);
                 turn = -turn;
             }
-            right *= pair.formation_scale;
-            forward *= pair.formation_scale;
+            right *= formation_scale;
+            forward *= formation_scale;
             const auto c = std::cos(host.heading);
             const auto s = std::sin(host.heading);
             const RE::NiPoint3 offset{right * c + forward * s, forward * c - right * s, 0.0F};
@@ -407,11 +420,9 @@ namespace SkyEmote
             return hit;
         }
 
-        std::optional<PairAnchor> GroundedGuestTarget(RE::PlayerCharacter& player, const PairedRun& pair)
+        std::optional<PairAnchor> GroundedGuestTarget(const RE::TESObjectCELL* cell, PairAnchor target, bool require_floor)
         {
-            auto target = GuestTarget(pair);
-            const bool require_floor = UsesVanillaPair(pair.message.clip);
-            if (auto* world = player.GetParentCell()->GetbhkWorld()) {
+            if (auto* world = cell ? cell->GetbhkWorld() : nullptr) {
                 constexpr float floor_search = 40.0F;
                 const RE::NiPoint3 offset{0, 0, floor_search};
                 auto floor = TracePair(*world, target.position + offset, target.position - offset);
@@ -445,35 +456,42 @@ namespace SkyEmote
             return (skeleton ? skeleton : root)->world.scale;
         }
 
-        bool PreparePairClip(PairedRun& pair, RE::Actor& player, RE::Actor& peer)
+        struct PairMotion
         {
-            const auto& candidate = Definition(exchange->clip);
-            const auto found = paired.clips.find(exchange->clip);
-            if (found == paired.clips.end() || !found->second[0]) return false;
-            const bool alternate = !candidate.other.empty() && PlaysAlternatePart(pair.message.alternate_role, pair.outbound);
-            const auto& id = alternate ? candidate.other : candidate.id;
+            PoseClip first;
+            std::shared_ptr<const PoseClip> second;
+            float scale = 1.0F;
+        };
+
+        std::optional<PairMotion> PreparePairMotion(const Candidate& candidate, RE::Actor& first, RE::Actor& second,
+            bool alternate)
+        {
+            const auto found = paired.clips.find(candidate.code);
+            if (found == paired.clips.end()) return {};
             const auto& parts = found->second;
-            if (candidate.height_fit) {
-                const auto& fit = *candidate.height_fit;
-                std::array scales{RigScale(player), RigScale(peer)};
-                if (alternate) std::swap(scales[0], scales[1]);
-                auto formation = MeasureFormation(fit, scales);
-                if (!std::isfinite(formation.scale) || !std::isfinite(formation.difference) ||
-                    scales[0] <= 0 || scales[1] <= 0 || formation.scale <= 0 ||
-                    formation.scale * std::hypot(candidate.right, candidate.forward) > PairRadius) {
-                    formation = {1.0F, 0.0F};
-                }
-                pair.formation_scale = formation.scale;
-                SKSE::log::info("Paired fit: clip={} leader={:.3f} follower={:.3f} formation={:.3f} difference={:.4f}",
-                    candidate.name, scales[0], scales[1], formation.scale, formation.difference);
-                pair.clip = FitRole(*parts[alternate], fit, formation, alternate);
-                pair.partner_clip = std::make_shared<const PoseClip>(FitRole(*parts[!alternate], fit, formation, !alternate));
-            } else {
-                pair.clip = *parts[alternate];
-                pair.partner_clip = parts[!candidate.other.empty() && !alternate];
+            const bool other = !candidate.other.empty() && !alternate;
+            if (!parts[alternate] || !parts[other]) return {};
+            if (!candidate.height_fit) return PairMotion{*parts[alternate], parts[other]};
+            const auto& fit = *candidate.height_fit;
+            std::array scales{RigScale(first), RigScale(second)};
+            if (alternate) std::swap(scales[0], scales[1]);
+            auto formation = MeasureFormation(fit, scales);
+            if (!std::isfinite(formation.scale) || !std::isfinite(formation.difference) ||
+                scales[0] <= 0 || scales[1] <= 0 || formation.scale <= 0 ||
+                formation.scale * std::hypot(candidate.right, candidate.forward) > PairRadius) {
+                formation = {1.0F, 0.0F};
             }
-            pair.playback.clip = id;
-            pair.playback.mode = candidate.loop ? PlaybackMode::Loop : PlaybackMode::Once;
+            SKSE::log::info("Paired fit: clip={} leader={:.3f} follower={:.3f} formation={:.3f} difference={:.4f}",
+                candidate.name, scales[0], scales[1], formation.scale, formation.difference);
+            return PairMotion{FitRole(*parts[alternate], fit, formation, alternate),
+                std::make_shared<const PoseClip>(FitRole(*parts[other], fit, formation, other)), formation.scale};
+        }
+
+        PlaybackOptions PairRoleOptions(const Candidate& candidate, bool alternate)
+        {
+            PlaybackOptions playback;
+            playback.clip = alternate ? candidate.other : candidate.id;
+            playback.mode = candidate.loop ? PlaybackMode::Loop : PlaybackMode::Once;
             if (!candidate.loop && !IsPackClip(candidate.code) && !UsesVanillaPair(candidate.code)) {
                 const bool heart_dote = candidate.code == Clip::HeartDote;
                 FacePose face;
@@ -481,10 +499,23 @@ namespace SkyEmote
                 face.modifiers[Keyframe::SquintLeft - Keyframe::BrowDownLeft] = heart_dote ? .17F : .19F;
                 face.modifiers[Keyframe::SquintRight - Keyframe::BrowDownLeft] = heart_dote ? .17F : .19F;
                 face.phonemes[Keyframe::Eee] = heart_dote ? .22F : .33F;
-                pair.playback.face = face;
-                if (candidate.code == Clip::HighFive) pair.playback.duration_seconds = 2.9;
-                if (candidate.code == Clip::FistBump || (heart_dote && alternate)) pair.playback.duration_seconds = 4.0;
+                playback.face = face;
+                if (candidate.code == Clip::HighFive) playback.duration_seconds = 2.9;
+                if (candidate.code == Clip::FistBump || (heart_dote && alternate)) playback.duration_seconds = 4.0;
             }
+            return playback;
+        }
+
+        bool PreparePairClip(PairedRun& pair, RE::Actor& player, RE::Actor& peer)
+        {
+            const auto& candidate = Definition(exchange->clip);
+            const bool alternate = !candidate.other.empty() && PlaysAlternatePart(pair.message.alternate_role, pair.outbound);
+            auto motion = PreparePairMotion(candidate, player, peer, alternate);
+            if (!motion) return false;
+            pair.clip = std::move(motion->first);
+            pair.partner_clip = std::move(motion->second);
+            pair.formation_scale = motion->scale;
+            pair.playback = PairRoleOptions(candidate, alternate);
             return true;
         }
 
@@ -848,7 +879,9 @@ namespace SkyEmote
                 // PlayerHub can keep advancing the remote pose after the invite arrives.
                 // Read the formation anchor when the inviter confirms alignment.
                 pair.host = Anchor(peer);
-                const auto target = GroundedGuestTarget(player, pair);
+                const auto target = GroundedGuestTarget(player.GetParentCell(),
+                    GuestTarget(Definition(pair.message.clip), pair.host, pair.formation_scale, pair.message.alternate_role),
+                    UsesVanillaPair(pair.message.clip));
                 if (!target) {
                     Finish(&player, "Pair canceled. Find level ground for both players.");
                     return;
@@ -1004,6 +1037,18 @@ namespace SkyEmote
             DirectPoseAvailable() && PlayerHubAPI::Get();
     }
 
+    bool IsPlayerHubPeer(RE::Actor& actor)
+    {
+        const auto* base = actor.GetActorBase();
+        return PlayerHubAPI::Get() && actor.IsDynamicForm() && base && base->IsDynamicForm() && actor.IsActivationBlocked();
+    }
+
+    void PlaceNpcInFrontOfPlayer(RE::Actor& npc, const RE::Actor& player)
+    {
+        const auto target = InFrontOf(Anchor(player));
+        PlaceActor(npc, GroundedGuestTarget(player.GetParentCell(), target, false).value_or(target));
+    }
+
     bool CancelPairing()
     {
         if (!exchange || !exchange->paired || exchange->paired->stage == PairStage::Offered) return false;
@@ -1013,7 +1058,7 @@ namespace SkyEmote
 
     void QueuePairingUpdate()
     {
-        if ((!active.load() && !PairedEmotesAvailable()) || update_pending.exchange(true)) return;
+        if ((!active.load() && (!PairedEmotesAvailable() || !PlayerHubAPI::Get())) || update_pending.exchange(true)) return;
         const auto* tasks = SKSE::GetTaskInterface();
         if (!tasks) {
             update_pending.store(false);

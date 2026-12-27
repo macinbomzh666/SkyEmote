@@ -4,6 +4,8 @@
 #include "Pack.h"
 #include "PlayerHubPing.h"
 
+namespace RE { class Actor; }
+
 namespace SkyEmote
 {
     void LoadPairedClips(const std::filesystem::path& data, std::vector<PackError>& errors);
@@ -11,6 +13,8 @@ namespace SkyEmote
     void QueuePairingUpdate();
     bool CancelPairing();
     bool PairedEmotesAvailable();
+    bool IsPlayerHubPeer(RE::Actor& actor);
+    void PlaceNpcInFrontOfPlayer(RE::Actor& npc, const RE::Actor& player);
     void DrawPairedEmotes();
     bool PairInvitePopupVisible();
     bool RoutePairInviteKey(unsigned code);
