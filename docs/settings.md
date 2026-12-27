@@ -315,6 +315,27 @@ the rise or descent. These poses need the locally generated Vanilla pose clips.
 Addon state labels in the menu resolve to emote names while internal state IDs
 remain unchanged.
 
+## Solo animation speed
+
+Under **Settings → Playback**, use **Solo animation speed** to set a speed
+from **0.1x** to **10.0x**. **Reverse** changes direction from the current pose.
+Both controls apply during playback for the actor selected at the top of the
+menu. Each actor starts at 1.0x and forward and keeps its own setting while
+available in the actor list.
+Paired emotes play at their authored speed to stay synchronized.
+
+Direct clips support both controls. Setup, state entry and state exit clips
+play forward at the selected speed. A solo one-shot started in reverse begins
+at the end and finishes at the beginning.
+
+For graph-driven emotes, including schema 1 and 2 Pandora packs, SkyEmote
+looks for a unique active clip with a generator name or HKX filename stem
+that matches the emote event. Supported one-shots and loops use the selected
+multiplier on their authored speed. Clips with authored graph transitions
+and one-shots with event triggers play forward. Some behaviors use clip names
+or playback modes that SkyEmote cannot retime. Hover over the controls during
+playback to check whether the current emote supports them.
+
 ## Search
 
 The search bar stays above the tabs. Typing deselects all browsing tabs and

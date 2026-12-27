@@ -325,7 +325,42 @@ namespace SkyEmote
             }
         }
 
-        void DrawSettings()
+        void DrawAnimationControls(const ActorPlaybackView& actor)
+        {
+            const auto rate = actor.animation_rate;
+            const auto support = actor.status.rate_support;
+            float speed = static_cast<float>(std::abs(rate)) / NormalAnimationRate;
+            bool reverse = rate < 0;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Solo animation speed");
+            ImGui::SameLine();
+            const auto& style = ImGui::GetStyle();
+            const float reverse_width = ImGui::GetFrameHeight() + style.ItemInnerSpacing.x +
+                ImGui::CalcTextSize("Reverse").x + style.ItemSpacing.x;
+            ImGui::SetNextItemWidth(std::max(1.0F, std::min(240.0F * style.FontScaleMain,
+                ImGui::GetContentRegionAvail().x - reverse_width)));
+            const bool speed_changed = ImGui::SliderFloat("##animation-speed", &speed,
+                static_cast<float>(MinAnimationRate) / NormalAnimationRate,
+                static_cast<float>(MaxAnimationRate) / NormalAnimationRate, "%.1fx",
+                ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("%s", support == AnimationRateSupport::Paired ?
+                "Paired emotes play at their authored speed. This sets the speed for your next solo emote." :
+                support == AnimationRateSupport::NoMatchingClip ? "SkyEmote couldn't find a clip it can retime for this emote." :
+                "Adjust solo playback immediately, including during an emote.");
+            ImGui::SameLine();
+            const bool reverse_changed = ImGui::Checkbox("Reverse", &reverse);
+            ImGui::SetItemTooltip("%s", support == AnimationRateSupport::Paired ?
+                "Reverse applies to solo emotes." :
+                support == AnimationRateSupport::NoMatchingClip ? "SkyEmote couldn't find a clip it can reverse for this emote." :
+                support == AnimationRateSupport::ForwardOnly ? "This animation step plays forward." :
+                "Reverse a supported solo clip from its current pose. Setups and state exits play forward.");
+            if (speed_changed || reverse_changed) {
+                const auto tenths = static_cast<int>(std::lround(speed * NormalAnimationRate));
+                SetAnimationRate(actor.target, reverse ? -tenths : tenths);
+            }
+        }
+
+        void DrawSettings(const ActorPlaybackView& actor)
         {
             const auto settings = GetInputSettings();
             const auto size_field = [](const char* label) {
@@ -343,6 +378,9 @@ namespace SkyEmote
             if (ImGui::IsItemDeactivatedAfterEdit()) SaveInputSettings();
             ImGui::Spacing();
             ImGui::SeparatorText("Playback");
+            ImGui::PushID(static_cast<int>(actor.target));
+            DrawAnimationControls(actor);
+            ImGui::PopID();
             auto intensity = static_cast<int>(FacePlaybackIntensity());
             size_field("Facial expression intensity");
             if (ImGui::SliderInt("Facial expression intensity", &intensity, 0, MaxFacePlaybackIntensity,
@@ -538,7 +576,7 @@ namespace SkyEmote
             const auto height = std::max(1.0F, ImGui::GetContentRegionAvail().y - footer);
             if (search_active && search_edited) ImGui::SetNextWindowScroll(ImVec2(0.0F, 0.0F));
             if (ImGui::BeginChild("Emotes", ImVec2(0.0F, height))) {
-                if (settings_active) DrawSettings();
+                if (settings_active) DrawSettings(actor);
                 else if (GetPacks().packs.empty()) ImGui::TextUnformatted("No valid packs loaded. See SkyEmote.log.");
                 if (search_active) DrawSearch(status);
                 else if (favorites_active) DrawFavorites(status);
