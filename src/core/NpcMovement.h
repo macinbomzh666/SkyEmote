@@ -65,6 +65,21 @@ namespace SkyEmote
         }
     };
 
+    inline bool WithinPairMark(float dx, float dy, float apart_x, float apart_y)
+    {
+        constexpr float tolerance = 24.01F;
+        const auto distance2 = dx * dx + dy * dy;
+        if (distance2 <= tolerance * tolerance) return true;
+        // Close dances can put two controllers inside each other. Allow outward
+        // separation up to a 64-unit span, but keep the usual lateral limit.
+        const auto spacing = std::sqrt(apart_x * apart_x + apart_y * apart_y);
+        const auto allowance = 64.0F - spacing;
+        if (allowance <= 0.0F || distance2 > allowance * allowance) return false;
+        if (spacing == 0.0F) return true;
+        return dx * apart_x + dy * apart_y > 0.0F &&
+            std::abs(dx * apart_y - dy * apart_x) <= tolerance * spacing;
+    }
+
     struct NpcStance
     {
         enum class Result { Ready, Wait, Request, Timeout };

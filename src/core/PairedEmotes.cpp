@@ -113,11 +113,7 @@ namespace SkyEmote
 
         enum class PairStage { Offered, Rejecting, AwaitAccept, AwaitStart, GuestAligning, AwaitReceipt, AwaitCommit, Scheduled, GuestPreparing, HostPreparing };
 
-        struct PairAnchor
-        {
-            RE::NiPoint3 position;
-            float heading{};
-        };
+        using PairAnchor = LocalPairMark;
 
         struct PairReception
         {

@@ -31,6 +31,8 @@
 #include <RE/B/BSAnimationGraphManager.h>
 #include <RE/B/BSFadeNode.h>
 #include <RE/B/BShkbAnimationGraph.h>
+#include <RE/B/bhkCharacterController.h>
+#include <RE/I/INISettingCollection.h>
 // Typed TESForm lookups need FormTraits for the As<T> template definition.
 #include <RE/F/FormTraits.h>
 #include <RE/H/HighProcessData.h>
@@ -88,6 +90,14 @@ namespace SkyEmote
             Pairing::Part kind;
         };
 
+        struct LocalPair
+        {
+            ActorTarget first, second;
+            LocalPairPlacement placement;
+            Clock::time_point previous_tick = Clock::now();
+            double elapsed{};
+        };
+
         struct NpcConversation
         {
             RE::HighProcessData* owner{};
@@ -109,6 +119,55 @@ namespace SkyEmote
                     conversation.Release(high->checkToTalkTimer);
                 }
                 *this = {};
+            }
+        };
+
+        // Keep world collision for floor support. Track the exact controller that
+        // we changed, as placement or a model rebuild can replace it.
+        struct PairCollision
+        {
+            RE::NiPointer<RE::bhkCharacterController> controller;
+            RE::Setting* player_collision{};
+            bool changed_controller{};
+            bool changed_player{};
+
+            void ReleaseController()
+            {
+                if (controller && changed_controller) {
+                    controller->flags.reset(RE::CHARACTER_FLAGS::kNoCharacterCollisions);
+                }
+                controller = {};
+                changed_controller = false;
+            }
+
+            void Hold(RE::Actor& actor, bool player)
+            {
+                constexpr auto flag = RE::CHARACTER_FLAGS::kNoCharacterCollisions;
+                auto* current = actor.GetCharController();
+                if (current != controller.get()) {
+                    ReleaseController();
+                    controller = RE::NiPointer<RE::bhkCharacterController>(current);
+                    changed_controller = current && !current->flags.any(flag);
+                }
+                if (current && !current->flags.any(flag)) current->flags.set(flag);
+                if (!player) return;
+                if (!player_collision) {
+                    // Same in-memory Havok setting used by Ballroom Dancing.
+                    auto* ini = RE::INISettingCollection::GetSingleton();
+                    auto* setting = ini ? ini->GetSetting("bDisablePlayerCollision:HAVOK") : nullptr;
+                    if (!setting || setting->GetType() != RE::Setting::Type::kBool) return;
+                    player_collision = setting;
+                    changed_player = !setting->GetBool();
+                }
+                if (!player_collision->GetBool()) player_collision->SetBool(true);
+            }
+
+            void Release()
+            {
+                ReleaseController();
+                if (player_collision && changed_player) player_collision->SetBool(false);
+                player_collision = nullptr;
+                changed_player = false;
             }
         };
 
@@ -159,6 +218,7 @@ namespace SkyEmote
             Feedback feedback = Feedback::Menu;
             RE::FormID owner{};
             bool graph_started = false;
+            std::shared_ptr<LocalPair> local_pair;
             RE::NiPoint3 anchor{};
             const RE::Actor* movement_owner{};
             RE::NiPointer<RE::Actor> npc_package_actor;
@@ -166,6 +226,7 @@ namespace SkyEmote
             bool requested_furniture_exit = false;
             NpcStance npc_stance;
             NpcConversation npc_conversation;
+            PairCollision pair_collision;
             double ambient_wait{};
             double package_retry{};
 
@@ -358,6 +419,7 @@ namespace SkyEmote
                 ReleaseFace(playback->face, actor.get(), slot.IsPlayer());
             }
             if (playback) {
+                playback->pair_collision.Release();
                 ReleaseNpcPackage(*playback);
                 const std::lock_guard lock(completion_mutex);
                 completions.erase(playback->owner);
@@ -640,7 +702,7 @@ namespace SkyEmote
 
         void HoldPlaybackMovement(Playback& playback, RE::Actor& actor)
         {
-            if (!playback.options.allow_movement &&
+            if ((playback.local_pair || !playback.options.allow_movement) &&
                 HoldNpcMovement(actor, playback.root.get())) {
                 playback.movement_owner = &actor;
             }
@@ -650,6 +712,7 @@ namespace SkyEmote
         {
             auto& playback = *slot.playing;
             playback.owner = actor.GetFormID();
+            // Both local pair members need a starting position, including the player.
             playback.anchor = actor.GetPosition();
             if (!slot.IsPlayer() && playback.phase != Phase::PreparingNpc) HoldPlaybackMovement(playback, actor);
             if (!playback.Direct()) {
@@ -1102,10 +1165,25 @@ namespace SkyEmote
             return now < *playback->paired_start + 1500ms || PairedPartnerHasProgress(*partner, now - 1000ms);
         }
 
+        void EndLocalPair(ActorPlayback& slot, const std::string& result, bool error = false)
+        {
+            const auto pair = slot.playing->local_pair;
+            for (const auto target : {pair->first, pair->second}) {
+                auto* member = FindSlot(target);
+                if (!member || !member->playing || member->playing->local_pair != pair) continue;
+                ForgetPlayback(*member);
+                PublishCommandResult(*member, result, error);
+            }
+        }
+
         void StopOwnedPlayback(ActorPlayback& slot, RE::Actor* actor, bool manual = false)
         {
             auto& playback = slot.playing;
             if (!playback) return;
+            if (playback->local_pair) {
+                EndLocalPair(slot, "Paired emote stopped.");
+                return;
+            }
             const auto feedback = manual ? Feedback::Menu : playback->feedback;
             const bool direct = playback->Direct();
             const bool waiting = playback->phase == Phase::WaitingForWeapon;
@@ -1136,6 +1214,87 @@ namespace SkyEmote
             auto* ui = RE::UI::GetSingleton();
             const auto* main = RE::Main::GetSingleton();
             return (ui && ui->GameIsPaused()) || (main && main->GetRuntimeData().freezeTime);
+        }
+
+        std::string CannotPrepareLocalPair(RE::Actor* actor, const RE::PlayerCharacter& player)
+        {
+            if (auto reason = CannotStart(actor, true); !reason.empty()) return reason;
+            const bool npc = actor != &player;
+            if (npc && (!IsNearbyNpc(*actor, player) || !CanTakeOverNpc(*actor))) {
+                return "The NPC is no longer available for playback.";
+            }
+            return CannotPlayDirect(*actor, npc);
+        }
+
+        std::expected<bool, const char*> PreparePairMember(ActorPlayback& slot, RE::Actor& actor, double delta)
+        {
+            auto& playback = *slot.playing;
+            if (slot.IsPlayer()) {
+                if (!StanceReady(actor, playback.paired_drawn)) {
+                    return std::unexpected("Your character changed weapon stance during preparation.");
+                }
+                return true;
+            }
+            playback.elapsed += delta;
+            const auto prepared = PrepareNpcForPlayback(playback, actor, delta);
+            if (!prepared) return prepared;
+            // Give pending native requests a chance to settle before aligning either actor.
+            if (!*prepared && playback.phase == Phase::WaitingForWeapon) playback.elapsed = 0.0;
+            return *prepared && playback.elapsed >= 0.2;
+        }
+
+        void StartLocalPairPoses(ActorPlayback& first_slot, RE::Actor& first, ActorPlayback& second_slot,
+            RE::Actor& second, const RE::PlayerCharacter& player)
+        {
+            auto& a = *first_slot.playing;
+            auto& b = *second_slot.playing;
+            const auto& first_clip = a.direct_clips.front();
+            const auto& second_clip = b.direct_clips.front();
+            if (!StartDirectPose(first, first_clip, 0.0, true) || !StartDirectPose(second, second_clip, 0.0, true)) {
+                EndLocalPair(first_slot, "Could not start both paired poses.", true);
+                return;
+            }
+            auto& pair = *a.local_pair;
+            const auto [first_mark, second_mark] = pair.placement(player);
+            const auto place = [](ActorPlayback& slot, RE::Actor& actor, const LocalPairMark& mark) {
+                if (slot.IsPlayer()) return;
+                actor.SetPosition(mark.position, true);
+                actor.SetHeading(mark.heading);
+            };
+            const LocalPairMark first_before{first.GetPosition(), first.GetAngleZ()};
+            const LocalPairMark second_before{second.GetPosition(), second.GetAngleZ()};
+            a.pair_collision.Hold(first, first_slot.IsPlayer());
+            b.pair_collision.Hold(second, second_slot.IsPlayer());
+            SKSE::log::debug("Local pair collision: first={:08X} controller={} second={:08X} controller={} playerSetting={}",
+                first.GetFormID(), a.pair_collision.controller.get() != nullptr,
+                second.GetFormID(), b.pair_collision.controller.get() != nullptr,
+                a.pair_collision.player_collision || b.pair_collision.player_collision);
+            place(first_slot, first, first_mark);
+            place(second_slot, second, second_mark);
+            a.anchor = first_mark.position;
+            b.anchor = second_mark.position;
+            a.anchor.z = b.anchor.z = first_slot.IsPlayer() || second_slot.IsPlayer() ? player.GetPosition().z : first.GetPosition().z;
+            const bool loop = a.options.mode == PlaybackMode::Loop;
+            if (!UpdateLocalPairPoses(first, first_clip, second, second_clip, 0.0, loop, a.anchor, b.anchor)) {
+                place(first_slot, first, first_before);
+                place(second_slot, second, second_before);
+                EndLocalPair(first_slot, "Could not start both paired poses.", true);
+                return;
+            }
+            pair.placement = {};
+            pair.elapsed = 0.0;
+            pair.previous_tick = Clock::now();
+            const auto start_role = [](ActorPlayback& slot, RE::Actor& actor) {
+                auto& playback = *slot.playing;
+                if (!slot.IsPlayer()) HoldPlaybackMovement(playback, actor);
+                playback.phase = Phase::Playing;
+                playback.step_started = true;
+                StartPlaybackFace(slot, &actor);
+                PublishStatus(slot);
+                ReportPlayback(slot, "Started " + playback.name + ".");
+            };
+            start_role(first_slot, first);
+            start_role(second_slot, second);
         }
 
         void TickPlayback(ActorPlayback& slot)
@@ -1575,6 +1734,7 @@ namespace SkyEmote
                 }
             }
             if (slot.IsPlayer()) StopFacePreview(actor);
+            if (playback && playback->local_pair) EndLocalPair(slot, "Paired emote replaced.");
             const bool native_idle = plan.reuse && OwnsGraph(slot, actor) && playback->native_idle_started;
             // Native idle forms need their special-idle exit before an unrelated replacement.
             // Release them while Drawn too. ResetGraph preserves weapon transitions.
@@ -1812,8 +1972,10 @@ namespace SkyEmote
     {
         // SKSE dispatches kSaveGame before Skyrim serializes the actors.
         // The next normal update reacquires the holds in this session.
+        if (player_slot.playing) player_slot.playing->pair_collision.Release();
         for (auto& [target, slot] : npc_slots) {
             if (!slot.playing) continue;
+            slot.playing->pair_collision.Release();
             ReleaseNpcPackage(*slot.playing);
             slot.playing->package_retry = 0.0;
         }

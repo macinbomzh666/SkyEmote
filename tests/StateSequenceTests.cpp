@@ -96,6 +96,16 @@ int main()
         timer = 5.0F;
         talk.Release(timer);
         Check(timer == 5.0F, "Release overwrote a new engine cooldown");
+        Check(WithinPairMark(24.000168F, 0, 128, 0) && !WithinPairMark(25, 0, 128, 0),
+            "Pair collision rounding or real displacement was handled incorrectly");
+
+        Check(WithinPairMark(24.064783F, 0, 17, 0) && WithinPairMark(0, -42, 0, -17) &&
+            WithinPairMark(-30, -30, -11, -13) && WithinPairMark(33, 0, 0, 0),
+            "Controller separation interrupted a close pair");
+        Check(!WithinPairMark(48, 0, 17, 0) && !WithinPairMark(-25, 0, 17, 0) &&
+            !WithinPairMark(2, 25, 17, 0) && !WithinPairMark(100, 0, 0, 0),
+            "A displaced actor stayed in a close pair");
+
         // A pending or repeated transition must neither spam commands nor end a pose immediately.
         NpcStance stance;
         using Step = NpcStance::Result;
