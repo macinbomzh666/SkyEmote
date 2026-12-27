@@ -6,6 +6,9 @@
 #include "PoseClip.h"
 #include "FacePlayback.h"
 #include "FacePresets.h"
+#include "GraphPlaybackRate.h"
+#include "Input.h"
+#include "NpcMovement.h"
 #include "PairedEmotes.h"
 #include "StateSequence.h"
 
@@ -16,6 +19,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,16 +29,24 @@
 #include <RE/A/AIProcess.h>
 #include <RE/B/BSAnimationGraphEvent.h>
 #include <RE/B/BSAnimationGraphManager.h>
+#include <RE/B/BSFadeNode.h>
+#include <RE/B/BShkbAnimationGraph.h>
 // Typed TESForm lookups need FormTraits for the As<T> template definition.
 #include <RE/F/FormTraits.h>
+#include <RE/H/HighProcessData.h>
+#include <RE/M/MiddleHighProcessData.h>
 #include <RE/N/NiAVObject.h>
+#include <RE/T/TES.h>
+#include <RE/T/TESNPC.h>
 #include <RE/P/PlayerCharacter.h>
 #include <RE/P/PlayerCamera.h>
 #include <RE/M/Main.h>
+#include <RE/M/MenuTopicManager.h>
 #include <RE/P/PlayerControls.h>
 #include <RE/T/TESDataHandler.h>
 #include <RE/T/TESForm.h>
 #include <RE/T/TESIdleForm.h>
+#include <RE/T/TESPackage.h>
 #include <RE/U/UI.h>
 #include <SKSE/SKSE.h>
 
@@ -45,6 +57,7 @@ namespace SkyEmote
     namespace
     {
         using Clock = std::chrono::steady_clock;
+        constexpr float npc_range = 1200.0F;
 
         // The menu can request commands and read results on a different thread from the game.
         // Therefore, we need the following atomics to share loading state and results safely,
@@ -75,12 +88,37 @@ namespace SkyEmote
         // it after updating, so a slow frame cannot accumulate duplicate playback updates.
         std::atomic<bool> update_pending{false};
 
-        enum class Phase { WaitingForWeapon, Preparing, Sequence, Playing };
+        enum class Phase { PreparingNpc, WaitingForWeapon, Preparing, Sequence, Playing };
+        enum class Feedback { Menu, LogOnly };
 
         struct StagedPair
         {
             RE::NiPoint3 player_origin;
             Pairing::Part kind;
+        };
+
+        struct NpcConversation
+        {
+            RE::HighProcessData* owner{};
+            NpcTalkDelay greeting, conversation;
+
+            void Hold(RE::Actor& actor)
+            {
+                auto* high = actor.GetHighProcess();
+                if (high != owner) *this = NpcConversation{high};
+                if (!high) return;
+                greeting.Hold(high->greetingTimer);
+                conversation.Hold(high->checkToTalkTimer);
+            }
+
+            void Release(RE::Actor& actor)
+            {
+                if (auto* high = actor.GetHighProcess(); high && high == owner) {
+                    greeting.Release(high->greetingTimer);
+                    conversation.Release(high->checkToTalkTimer);
+                }
+                *this = {};
+            }
         };
 
         struct Playback
@@ -125,6 +163,19 @@ namespace SkyEmote
             RE::ActorHandle paired_partner;
             RE::NiPoint3 paired_partner_origin{};
             std::optional<StagedPair> staged_pair;
+
+            Feedback feedback = Feedback::Menu;
+            RE::FormID owner{};
+            bool graph_started = false;
+            RE::NiPoint3 anchor{};
+            const RE::Actor* movement_owner{};
+            RE::NiPointer<RE::Actor> npc_package_actor;
+            RE::TESPackage* npc_package{};
+            bool requested_furniture_exit = false;
+            NpcStance npc_stance;
+            NpcConversation npc_conversation;
+            double ambient_wait{};
+            double package_retry{};
 
             bool Direct() const { return !options.clip.empty(); }
         };
@@ -194,6 +245,21 @@ namespace SkyEmote
                 playback ? playback->options.state_scope : ""));
         }
 
+        void ReleaseNpcPackage(Playback& playback)
+        {
+            auto actor = std::move(playback.npc_package_actor);
+            auto* package = std::exchange(playback.npc_package, nullptr);
+            if (!actor || !package) return;
+            ReleaseNpcActions(actor.get(), package);
+            playback.npc_conversation.Release(*actor);
+            auto* process = actor->GetActorRuntimeData().currentProcess;
+            // Clearing the interrupt slot can resume another system's package. Only clear ours.
+            if (process && process->middleHigh && process->middleHigh->runOncePackage.package == package) {
+                process->SetRunOncePackage(nullptr, actor.get());
+                SKSE::log::debug("NPC emote AI released: actor={:08X}", actor->GetFormID());
+            }
+        }
+
         void ForgetPlayback(bool publish_status = true, bool reuse_pose = false)
         {
             if (!reuse_pose) {
@@ -241,6 +307,142 @@ namespace SkyEmote
         {
             return playback && ready.load() && playback->session == session_id.load() && player &&
                 player->Is3DLoaded() && playback->root.get() == player->Get3D(false);
+        }
+
+        bool InFurniture(RE::Actor& actor)
+        {
+            return actor.GetOccupiedFurniture() ||
+                actor.AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal;
+        }
+
+        bool NpcBusy(RE::Actor& actor)
+        {
+            return actor.IsInCombat() || actor.GetCurrentScene() || InFurniture(actor);
+        }
+
+        RE::TESPackage* InterruptPackage(const RE::Actor& actor)
+        {
+            const auto* process = actor.GetMiddleHighProcess();
+            return process ? process->runOncePackage.package : nullptr;
+        }
+
+        void LogNpcAction(RE::Actor& actor, const char* reason)
+        {
+            const auto* package = actor.GetCurrentPackage();
+            const auto* high = actor.GetHighProcess();
+            const auto* dialogue = RE::MenuTopicManager::GetSingleton();
+            SKSE::log::debug("NPC emote {}: actor={:08X} package={} procedure={} runOnce={} weapon={} furniture={} "
+                "speaker={} scene={} combat={} aiEnabled={} process={} greeting={}", reason, actor.GetFormID(),
+                package ? static_cast<int>(package->packData.packType.get()) : -1,
+                package ? static_cast<int>(package->procedureType.get()) : -1, InterruptPackage(actor) != nullptr,
+                static_cast<unsigned>(actor.AsActorState()->GetWeaponState()), InFurniture(actor),
+                dialogue && dialogue->IsCurrentSpeaker(actor.GetHandle()), actor.GetCurrentScene() != nullptr,
+                actor.IsInCombat(), actor.IsAIEnabled(), actor.GetMiddleHighProcess() != nullptr,
+                high && high->greetingPlayer);
+        }
+
+        bool CanTakeOverNpc(RE::Actor& actor)
+        {
+            const auto* dialogue = RE::MenuTopicManager::GetSingleton();
+            const bool available = actor.IsAIEnabled() && actor.GetMiddleHighProcess() &&
+                !actor.IsInCombat() && !actor.GetCurrentScene() &&
+                !(dialogue && dialogue->IsCurrentSpeaker(actor.GetHandle()));
+            if (!available) LogNpcAction(actor, "unavailable");
+            return available;
+        }
+
+        bool AmbientAction(const RE::TESPackage& package)
+        {
+            using Type = RE::PACKAGE_TYPE;
+            // PACKAGE_TYPE is a single ordinal even though CommonLib wraps it in EnumSet.
+            switch (package.packData.packType.get()) {
+            case Type::kFollow:
+                // Proximity greetings create a temporary follow without an escort.
+                return package.procedureType == RE::PACKAGE_PROCEDURE_TYPE::kFollowWithoutEscort;
+            case Type::kDialogue:
+            case Type::kInGameDialogue:
+            case Type::kAvoidPlayer:
+            case Type::kMovementBlocked:
+            case Type::kSpectator:
+            case Type::kReactToDead:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        bool HasOtherNpcAction(RE::Actor& actor, const RE::TESPackage* owned)
+        {
+            const auto* package = InterruptPackage(actor);
+            if (!package || package == owned || AmbientAction(*package) ||
+                package->packData.packType == RE::PACKAGE_TYPE::kGetUpFromChairBed) return false;
+            LogNpcAction(actor, "blocked by another package");
+            return true;
+        }
+
+        bool AcquireNpcPackage(Playback& playback, RE::Actor& actor)
+        {
+            if (!actor.GetMiddleHighProcess() || InterruptPackage(actor)) return false;
+            auto* package = RE::TESPackage::CreatePackage(RE::PACKAGE_TYPE::kDoNothing);
+            if (!package) return false;
+            using Flag = RE::PACKAGE_DATA::GeneralFlag;
+            package->packData.packFlags.set(Flag::kMustComplete, Flag::kContinueIfPCNear);
+            package->packData.packFlags.set(playback.paired_drawn, Flag::kWeaponDrawn);
+            // Disable greetings, chatter and world reactions only on our temporary package.
+            package->packData.foBehaviorFlags.reset();
+            package->procedureType = RE::PACKAGE_PROCEDURE_TYPE::kDoNothing;
+            playback.npc_package_actor = RE::NiPointer<RE::Actor>(&actor);
+            playback.npc_package = package;
+            // The native run-once slot suspends the ordinary schedule while leaving
+            // AI processing and the animation graph on. The engine owns the package.
+            HoldNpcActions(&actor, {actor.GetFormID(), playback.root.get(), package,
+                playback.Direct() ? std::optional{playback.paired_drawn} : std::nullopt});
+            actor.PutCreatedPackage(package, true, true, false);
+            if (InterruptPackage(actor) == package) {
+                SKSE::log::debug("NPC emote AI paused: actor={:08X}", actor.GetFormID());
+                return true;
+            }
+            ReleaseNpcPackage(playback);
+            return false;
+        }
+
+        std::expected<bool, const char*> KeepNpcPackage(Playback& playback, RE::Actor& actor, double delta)
+        {
+            const auto* current = InterruptPackage(actor);
+            playback.package_retry = std::max(0.0, playback.package_retry - delta);
+            if (playback.npc_package) {
+                if (playback.npc_package_actor.get() != &actor) return std::unexpected("NPC identity changed.");
+                if (current == playback.npc_package) {
+                    playback.ambient_wait = 0.0;
+                    return true;
+                }
+                LogNpcAction(actor, "lost package");
+                ReleaseNpcPackage(playback);
+            }
+            // Let short native reactions finish. Never clear or replace someone else's package.
+            if (current) {
+                if (playback.ambient_wait == 0.0) LogNpcAction(actor, "waiting for AI");
+                playback.ambient_wait += delta;
+                const auto* high = actor.GetHighProcess();
+                const bool greeting = high && high->greetingPlayer &&
+                    current->procedureType == RE::PACKAGE_PROCEDURE_TYPE::kFollowWithoutEscort;
+                // A voiced greeting may outlast a short AI reaction. Still bound a stuck package.
+                if (AmbientAction(*current) && playback.ambient_wait < (greeting ? 15.0 : 6.0)) return false;
+                LogNpcAction(actor, "AI interrupted playback");
+                return std::unexpected("The NPC's AI action interrupted playback.");
+            }
+            // Throttle recreation if Skyrim drops a hold on the first frame.
+            if (playback.package_retry > 0.0) {
+                playback.ambient_wait += delta;
+                if (playback.ambient_wait < 6.0) return false;
+                return std::unexpected("The NPC could not keep the AI hold.");
+            }
+            if (!AcquireNpcPackage(playback, actor)) {
+                LogNpcAction(actor, "could not pause AI");
+                return std::unexpected("The NPC's current AI action could not be paused.");
+            }
+            playback.package_retry = 0.25;
+            return true;
         }
 
         std::string CannotStart(RE::PlayerCharacter* player)
