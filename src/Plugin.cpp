@@ -7,6 +7,7 @@
 #include "core/Renderer.h"
 #include "core/Input.h"
 #include "core/Menu.h"
+#include "core/NpcMovement.h"
 #include "core/PackWarnings.h"
 #include "core/PairedEmotes.h"
 #include "core/Startup.h"
@@ -57,6 +58,9 @@ namespace
 
         if (!SkyEmote::InstallDirectPoseHooks()) {
             SKSE::log::warn("Direct clip playback is unavailable on this runtime");
+        }
+        if (!SkyEmote::InstallNpcMovementHook()) {
+            SKSE::log::warn("NPC movement holds are unavailable on this runtime");
         }
         auto& catalogue = SkyEmote::ReloadPacks(game / L"Data/SKSE/Plugins/SkyEmote/Packs");
         SkyEmote::LoadPairedClips(game / L"Data", catalogue.errors);
@@ -135,6 +139,9 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
                 if (!SkyEmote::InstallRenderer()) SKSE::log::error("Renderer installation failed. Menu drawing will be unavailable");
                 initial_gameplay.DataLoaded();
                 SKSE::log::info("Initial gameplay fallback armed={}", initial_gameplay.Waiting());
+            } else if (message->type == SKSE::MessagingInterface::kSaveGame) {
+                const std::scoped_lock playback_guard(SkyEmote::playback_state_mutex);
+                SkyEmote::ReleaseNpcPackagesBeforeSave();
             } else if (message->type == SKSE::MessagingInterface::kPreLoadGame) {
                 const std::scoped_lock playback_guard(SkyEmote::playback_state_mutex);
                 initial_gameplay.UseLoadLifecycle();

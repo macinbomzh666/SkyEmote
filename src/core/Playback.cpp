@@ -399,6 +399,18 @@ namespace SkyEmote
                 actor->Is3DLoaded() && playback->root.get() == actor->Get3D(false);
         }
 
+        bool IsNearbyNpc(RE::Actor& actor, const RE::PlayerCharacter& player)
+        {
+            const auto* cell = actor.GetParentCell();
+            const auto* world = actor.GetWorldspace();
+            const bool same_area = cell && player.GetParentCell() &&
+                (cell == player.GetParentCell() || (world && world == player.GetWorldspace()));
+            return &actor != &player && actor.Is3DLoaded() && !actor.IsDead() && !actor.IsDisabled() &&
+                same_area &&
+                (actor.GetPosition() - player.GetPosition()).SqrLength() <= npc_range * npc_range &&
+                actor.IsHumanoid() && !IsPlayerHubPeer(actor);
+        }
+
         bool InFurniture(RE::Actor& actor)
         {
             return actor.GetOccupiedFurniture() ||
@@ -988,6 +1000,24 @@ namespace SkyEmote
             return PrepareWeaponStance(playback, actor, delta);
         }
 
+        void PrepareSoloNpc(ActorPlayback& slot, RE::Actor& actor, const RE::Actor& player, double delta)
+        {
+            auto& playback = *slot.playing;
+            playback.elapsed += delta;
+            const auto prepared = PrepareNpcForPlayback(playback, actor, delta);
+            if (!prepared) {
+                const auto feedback = playback.feedback;
+                ForgetPlayback(slot);
+                PublishCommandResult(slot, prepared.error(), true, feedback);
+                return;
+            }
+            if (!*prepared) return;
+            PlaceNpcInFrontOfPlayer(actor, player);
+            playback.anchor = actor.GetPosition();
+            HoldPlaybackMovement(playback, actor);
+            PrepareAfterSheathing(slot, &actor);
+        }
+
         bool KnockDownInPlace(RE::Actor& actor)
         {
             auto* process = actor.GetActorRuntimeData().currentProcess;
@@ -1111,6 +1141,15 @@ namespace SkyEmote
                 if (playback->staged_pair) InterruptSlot(slot, actor);
                 return;
             }
+            const auto* local = RE::PlayerCharacter::GetSingleton();
+            if (!slot.IsPlayer()) {
+                if (!local || !IsNearbyNpc(*actor, *local) || !CanTakeOverNpc(*actor)) {
+                    SKSE::log::debug("NPC emote lost eligibility: actor={:08X} combat={} scene={} aiEnabled={}",
+                        actor->GetFormID(), actor->IsInCombat(), actor->GetCurrentScene() != nullptr, actor->IsAIEnabled());
+                    InterruptSlot(slot, actor);
+                    return;
+                }
+            }
             const auto* state = actor->AsActorState();
             if (actor->IsDead() || actor->IsInKillMove() || actor->IsInRagdollState() ||
                 (state && state->IsStaggered())) {
@@ -1118,6 +1157,22 @@ namespace SkyEmote
                 ForgetPlayback(slot);
                 PublishCommandResult(slot, "Emote interrupted.", false, feedback);
                 return;
+            }
+            if (!slot.IsPlayer()) {
+                if (playback->phase == Phase::PreparingNpc || playback->phase == Phase::WaitingForWeapon) {
+                    PrepareSoloNpc(slot, *actor, *local, delta);
+                    return;
+                }
+                const auto prepared = PrepareNpcForPlayback(*playback, *actor, delta);
+                if (!prepared) {
+                    InterruptSlot(slot, actor);
+                    return;
+                }
+                // Keep sampling an active pose during a short reaction, but never start one mid-transition.
+                if (!*prepared && playback->phase == Phase::Preparing) {
+                    playback->elapsed = 0.0;
+                    return;
+                }
             }
             // Free-camera controls move the camera. They must not cancel the actor's idle.
             // The active graph's Speed can miss first-person movement. Gameplay input
@@ -1143,6 +1198,10 @@ namespace SkyEmote
                 (!slot.IsPlayer() || !free_camera) && !playback->options.allow_movement &&
                     !settling_after_alignment && speed > 5.0F);
             if (!state || state->IsSwimming() || actor->IsOnMount() || (slot.IsPlayer() && actor->IsInMidair()) || moved) {
+                if (!slot.IsPlayer()) {
+                    SKSE::log::debug("NPC emote lost footing: actor={:08X} midair={} moved={} speed={}",
+                        actor->GetFormID(), actor->IsInMidair(), moved, speed);
+                }
                 InterruptSlot(slot, actor);
                 return;
             }
@@ -1423,6 +1482,21 @@ namespace SkyEmote
             auto& playback = slot.playing;
             const auto resolved = slot.Resolve();
             auto* actor = resolved.get();
+            if (!slot.IsPlayer()) {
+                const auto* local = RE::PlayerCharacter::GetSingleton();
+                if (!local || !actor || !IsNearbyNpc(*actor, *local)) {
+                    PublishCommandResult(slot, "This NPC is no longer nearby.", true);
+                    return;
+                }
+                if (!CanTakeOverNpc(*actor)) {
+                    PublishCommandResult(slot, "This NPC is in combat, in dialogue, or unavailable to take over.", true);
+                    return;
+                }
+                if (HasOtherNpcAction(*actor, playback ? playback->npc_package : nullptr)) {
+                    PublishCommandResult(slot, "This NPC is finishing another AI action.", true);
+                    return;
+                }
+            }
             if (auto reason = CannotStart(actor, !slot.IsPlayer()); !reason.empty()) {
                 PublishCommandResult(slot, std::move(reason), true, feedback);
                 return;
@@ -1476,6 +1550,9 @@ namespace SkyEmote
             }
             // Publish one replacement snapshot, without briefly showing an empty state in between.
             const bool graph_started = plan.reuse && playback && playback->graph_started;
+            auto package_actor = plan.reuse && playback ? std::move(playback->npc_package_actor) : RE::NiPointer<RE::Actor>{};
+            auto* package = plan.reuse && playback ? std::exchange(playback->npc_package, nullptr) : nullptr;
+            const auto conversation = package ? playback->npc_conversation : NpcConversation{};
             ForgetPlayback(slot, false, plan.reuse);
             playback.emplace(Playback{event, name.empty() ? animation : name, options,
                 session_id.load(), request, RE::NiPointer<RE::NiAVObject>(actor->Get3D(false))});
@@ -1486,6 +1563,10 @@ namespace SkyEmote
             playback->steps = plan.steps;
             playback->state = plan.initial_state;
             playback->graph_started = graph_started;
+            playback->npc_package_actor = std::move(package_actor);
+            playback->npc_package = package;
+            playback->npc_conversation = conversation;
+            if (!slot.IsPlayer() && !plan.reuse) playback->phase = Phase::PreparingNpc;
             RegisterPlayback(slot, *actor);
             if (plan.reuse) {
                 // Preserve the accepted entry's clock and graph state. Never reset or resend it.
@@ -1511,6 +1592,10 @@ namespace SkyEmote
                 }
             } else {
                 PublishStatus(slot);
+                if (!slot.IsPlayer()) {
+                    ReportPlayback(slot, InFurniture(*actor) ? "Waiting for the NPC to leave furniture..." : "Preparing emote...");
+                    return;
+                }
                 if (actor->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) {
                     ReportPlayback(slot, "Preparing emote...");
                 }
@@ -1641,6 +1726,7 @@ namespace SkyEmote
             TickFacePreview();
             if (ready.load()) {
                 TickPlayback(player_slot);
+                for (auto& [target, slot] : npc_slots) TickPlayback(slot);
             }
             PublishView();
             update_pending.store(false);
