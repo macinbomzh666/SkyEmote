@@ -4,7 +4,7 @@
 #include <algorithm>
 
 #include <RE/B/BSFaceGenAnimationData.h>
-#include <RE/P/PlayerCharacter.h>
+#include <RE/A/Actor.h>
 #include <SKSE/Logger.h>
 
 namespace SkyEmote
@@ -49,19 +49,19 @@ namespace SkyEmote
         }
     }
 
-    RE::BSFaceGenAnimationData* FacePlayback::GetLiveFace(RE::PlayerCharacter* player) const
+    RE::BSFaceGenAnimationData* FacePlayback::GetLiveFace(RE::Actor* player) const
     {
         if (!face_ || !player || player->Get3D(false) != root_) return nullptr;
         auto* data = player->GetFaceGenAnimationData();
         return data == face_ ? data : nullptr;
     }
 
-    void FacePlayback::Start(RE::PlayerCharacter& player, const FacePose& pose, float intensity)
+    void FacePlayback::Start(RE::Actor& player, const FacePose& pose, float intensity)
     {
         auto* data = player.GetFaceGenAnimationData();
         const auto* root = player.Get3D(false);
         if (!data || !root) {
-            SKSE::log::debug("FaceGen skipped: player face or model unavailable");
+            SKSE::log::debug("FaceGen skipped: actor face or model unavailable");
             return;
         }
 
@@ -116,7 +116,7 @@ namespace SkyEmote
         applied_intensity_ = intensity;
     }
 
-    void FacePlayback::Update(RE::PlayerCharacter& player, float intensity)
+    void FacePlayback::Update(RE::Actor& player, float intensity)
     {
         // Keep the session at zero so the slider can bring back the current face.
         if (intensity == 0.0F && applied_intensity_ == 0.0F) return;
@@ -128,7 +128,7 @@ namespace SkyEmote
         }
     }
 
-    void FacePlayback::Release(RE::PlayerCharacter* player)
+    void FacePlayback::Release(RE::Actor* player)
     {
         if (applied_intensity_ > 0.0F) {
             if (auto* data = GetLiveFace(player)) {

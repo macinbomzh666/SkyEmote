@@ -6,7 +6,7 @@
 #include <memory>
 #include <optional>
 
-namespace RE { class Actor; class PlayerCharacter; }
+namespace RE { class Actor; class NiAVObject; class PlayerCharacter; }
 
 namespace SkyEmote
 {
@@ -17,14 +17,16 @@ namespace SkyEmote
 
     bool InstallDirectPoseHooks();
     bool DirectPoseAvailable();
-    bool StartDirectPose(RE::PlayerCharacter& player, const PoseClip& clip);
-    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z = {});
+    bool StartDirectPose(RE::Actor& actor, const PoseClip& clip, double sample = 0.0, bool prime_pair = false);
+    bool UpdateDirectPose(RE::Actor& actor, const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z = {});
+    bool UpdateLocalPairPoses(RE::Actor& first, const PoseClip& first_clip, RE::Actor& second,
+        const PoseClip& second_clip, double elapsed, bool loop, const RE::NiPoint3& first_mark, const RE::NiPoint3& second_mark);
     bool StartPairedPartnerPose(RE::Actor& actor, std::shared_ptr<const PoseClip> clip, Pairing::Clock::time_point start,
         bool loop, bool track_phase);
     bool PairedPartnerHasProgress(const RE::Actor& actor, Pairing::Clock::time_point since, double minimum_phase = 0.0);
     bool UpdatePairedPartnerPose(RE::Actor& actor, double elapsed, std::optional<float> plane_z);
     void StopPairedPartnerPose();
-    void StopDirectPose();
+    void StopDirectPose(const RE::NiAVObject* root, bool discard = false);
     void DiscardDirectPose();
 
     bool StartPairSignal(RE::PlayerCharacter& player);

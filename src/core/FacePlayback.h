@@ -7,7 +7,7 @@ namespace RE
 {
     class BSFaceGenAnimationData;
     class NiAVObject;
-    class PlayerCharacter;
+    class Actor;
 }
 
 namespace SkyEmote
@@ -15,9 +15,9 @@ namespace SkyEmote
     class FacePlayback
     {
     public:
-        void Start(RE::PlayerCharacter& player, const FacePose& pose, float intensity);
-        void Update(RE::PlayerCharacter& player, float intensity);
-        void Release(RE::PlayerCharacter* player);
+        void Start(RE::Actor& player, const FacePose& pose, float intensity);
+        void Update(RE::Actor& player, float intensity);
+        void Release(RE::Actor* player);
         bool Active() const { return face_ != nullptr; }
         float AppliedIntensity() const { return applied_intensity_; }
 
@@ -28,7 +28,7 @@ namespace SkyEmote
             float timer;
         };
 
-        RE::BSFaceGenAnimationData* GetLiveFace(RE::PlayerCharacter* player) const;
+        RE::BSFaceGenAnimationData* GetLiveFace(RE::Actor* player) const;
         void Apply(RE::BSFaceGenAnimationData& data, float intensity);
 
         const RE::NiAVObject* root_{};

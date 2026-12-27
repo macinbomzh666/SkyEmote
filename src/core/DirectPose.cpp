@@ -37,7 +37,7 @@ namespace SkyEmote
     {
         constexpr std::string_view center_name = "NPC COM [COM ]";
         std::atomic<bool> installed{false};
-        std::atomic<const RE::NiAVObject*> observed_root{nullptr};
+        std::atomic<bool> has_bindings{false};
 
         struct BoundBone
         {
@@ -57,13 +57,15 @@ namespace SkyEmote
             std::uint32_t bone_count{};
             std::vector<BoundBone> bones;
             std::vector<PoseSample> sampled;
-            std::optional<float> plane_offset;
+            std::optional<RE::NiPoint3> world_offset;
             bool active{};
+            bool player{};
+            bool primed{};
         };
 
         // The two animation copy sites can run on animation workers.
         std::mutex pose_mutex;
-        PoseBinding binding;
+        std::unordered_map<const RE::NiAVObject*, PoseBinding> bindings;
         struct PartnerPose
         {
             PoseBinding binding;
@@ -224,10 +226,10 @@ namespace SkyEmote
             return bone == center;
         }
 
-        void ClearBinding()
+        void RemoveBinding(const RE::NiAVObject* root)
         {
-            observed_root.store(nullptr);
-            binding = {};
+            bindings.erase(root);
+            has_bindings.store(!bindings.empty());
         }
 
         bool SameGraph(const PoseBinding& target, const RE::BShkbAnimationGraph& graph)
@@ -269,7 +271,7 @@ namespace SkyEmote
             if (!mapped) return false;
             target.sampled.resize(clip.tracks.size());
             clip.Sample(0.0, false, target.sampled);
-            target.plane_offset.reset();
+            target.world_offset.reset();
             target.active = true;
             return true;
         }
@@ -294,11 +296,11 @@ namespace SkyEmote
                 const auto& pose = target.sampled[*bone.track];
                 const auto& q = pose.rotation;
                 RE::NiPoint3 translation{pose.translation[0], pose.translation[1], pose.translation[2]};
-                if (&bone == &target.bones.front() && target.plane_offset && target.center_parent) {
+                if (&bone == &target.bones.front() && target.world_offset && target.center_parent) {
                     const auto& parent = target.center_parent->world;
                     if (std::isfinite(parent.scale) && parent.scale > 0.0F) {
-                        // Move the visual pose in world Z and retain the clip's vertical motion.
-                        translation += parent.rotate.Transpose() * RE::NiPoint3{0.0F, 0.0F, *target.plane_offset / parent.scale};
+                        // Offset the sampled pose without changing the clip's own motion.
+                        translation += parent.rotate.Transpose() * (*target.world_offset / parent.scale);
                     }
                 }
                 if (blend == 1.0F) {
@@ -322,16 +324,25 @@ namespace SkyEmote
 
         void ApplyPose(RE::BShkbAnimationGraph& graph)
         {
-            if (graph.rootNode != observed_root.load() || GetPoseEditorState() != PoseEditorState::Closed) return;
             std::scoped_lock lock(pose_mutex);
-            if (graph.rootNode != binding.root.get() || &graph != binding.graph) return;
+            const auto found = bindings.find(graph.rootNode);
+            if (found == bindings.end()) return;
+            auto& binding = found->second;
+            if (&graph != binding.graph) return;
             if (!SameGraph(binding, graph)) {
-                ClearBinding();
+                RemoveBinding(graph.rootNode);
                 return;
             }
+            if (binding.player && GetPoseEditorState() != PoseEditorState::Closed) return;
             RestorePose(graph, binding);
             if (binding.active) WritePose(graph, binding);
-            else ClearBinding();
+            else if (!binding.primed) RemoveBinding(graph.rootNode);
+        }
+
+        bool HasActiveBinding(const RE::NiAVObject* root)
+        {
+            const auto found = bindings.find(root);
+            return found != bindings.end() && found->second.active;
         }
 
         void ClearPartner()
@@ -364,7 +375,7 @@ namespace SkyEmote
                 const RE::NiPoint3 position{t[0], t[1], t[2]};
                 auto delta = position - center->translate;
                 // The sender's local floor offset is independent of the receiver's view.
-                if (target.plane_offset) {
+                if (target.world_offset) {
                     if (target.center_parent) delta = target.center_parent->world.rotate * delta;
                     delta.z = 0.0F;
                 }
@@ -490,7 +501,7 @@ namespace SkyEmote
                 return;
             }
             auto* local = RestoreNudge(graph);
-            if (binding.active || GetPoseEditorState() != PoseEditorState::Closed) {
+            if (HasActiveBinding(graph.rootNode) || GetPoseEditorState() != PoseEditorState::Closed) {
                 ClearNudge();
                 return;
             }
@@ -527,7 +538,7 @@ namespace SkyEmote
             static void Copy(RE::BShkbAnimationGraph* graph, const std::uint8_t* flags)
             {
                 original.load()(graph, flags);
-                if (graph && observed_root.load()) ApplyPose(*graph);
+                if (graph && has_bindings.load()) ApplyPose(*graph);
                 if (const auto* root = partner_root.load(); graph && root && root == graph->rootNode) ApplyPartnerPose(*graph);
                 if (const auto* root = nudge_root.load(); graph && root && root == graph->rootNode) ApplyNudge(*graph);
             }
@@ -570,29 +581,62 @@ namespace SkyEmote
         return installed.load();
     }
 
-    bool StartDirectPose(RE::PlayerCharacter& player, const PoseClip& clip)
+    bool StartDirectPose(RE::Actor& actor, const PoseClip& clip, double sample, bool prime_pair)
     {
         RE::BSAnimationGraphManagerPtr manager;
-        if (!DirectPoseAvailable() || !player.GetAnimationGraphManager(manager) || !manager) return false;
-        auto* root = player.Get3D(false);
+        if (!DirectPoseAvailable() || !actor.GetAnimationGraphManager(manager) || !manager) return false;
+        auto* root = actor.Get3D(false);
         const RE::BSSpinLockGuard graph_lock(manager->GetRuntimeData().updateLock);
         const std::scoped_lock lock(pose_mutex);
         for (const auto& graph : manager->graphs) {
-            if (!root || !graph || graph->rootNode != root || graph->holder != &player) continue;
-            if (!BindPose(binding, *graph, root, clip)) return false;
-            observed_root.store(root);
+            if (!root || !graph || graph->rootNode != root || graph->holder != &actor) continue;
+            auto& binding = bindings[root];
+            if (!BindPose(binding, *graph, root, clip)) {
+                // Keep a previous binding long enough to restore its bone locals.
+                binding.active = false;
+                if (!binding.root) RemoveBinding(root);
+                return false;
+            }
+            binding.player = &actor == RE::PlayerCharacter::GetSingleton();
+            binding.primed = prime_pair;
+            binding.active = !prime_pair;
+            if (sample != 0.0) clip.Sample(sample, false, binding.sampled);
+            has_bindings.store(true);
             return true;
         }
         return false;
     }
 
-    bool UpdateDirectPose(const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z)
+    bool UpdateDirectPose(RE::Actor& actor, const PoseClip& clip, double elapsed, bool loop, std::optional<float> plane_z)
     {
-        const auto* player = plane_z ? RE::PlayerCharacter::GetSingleton() : nullptr;
+        const auto* root = actor.Get3D(false);
         const std::scoped_lock lock(pose_mutex);
-        if (!binding.active) return false;
+        const auto found = bindings.find(root);
+        if (found == bindings.end() || !found->second.active) return false;
+        auto& binding = found->second;
         clip.Sample(elapsed, loop, binding.sampled);
-        binding.plane_offset = plane_z && player ? std::optional{*plane_z - player->GetPosition().z} : std::nullopt;
+        binding.world_offset = plane_z ? std::optional{RE::NiPoint3{0.0F, 0.0F, *plane_z - actor.GetPosition().z}} : std::nullopt;
+        return true;
+    }
+
+    bool UpdateLocalPairPoses(RE::Actor& first, const PoseClip& first_clip, RE::Actor& second,
+        const PoseClip& second_clip, double elapsed, bool loop, const RE::NiPoint3& first_mark, const RE::NiPoint3& second_mark)
+    {
+        const auto* first_root = first.Get3D(false);
+        const auto* second_root = second.Get3D(false);
+        const std::scoped_lock lock(pose_mutex);
+        const auto a = bindings.find(first_root);
+        const auto b = bindings.find(second_root);
+        if (a == bindings.end() || b == bindings.end() || (!a->second.active && !a->second.primed) ||
+            (!b->second.active && !b->second.primed)) return false;
+        first_clip.Sample(elapsed, loop, a->second.sampled);
+        second_clip.Sample(elapsed, loop, b->second.sampled);
+        // Keep the visual marks fixed even if physics separates the controllers.
+        a->second.world_offset = first_mark - first.GetPosition();
+        b->second.world_offset = second_mark - second.GetPosition();
+        // Publish both roles only after both skeletons and samples are ready.
+        a->second.primed = b->second.primed = false;
+        a->second.active = b->second.active = true;
         return true;
     }
 
@@ -643,7 +687,7 @@ namespace SkyEmote
         const std::scoped_lock lock(pose_mutex);
         if (!partner_pose.binding.active || !root || partner_pose.binding.root.get() != root) return false;
         partner_pose.clip->Sample(elapsed, partner_pose.loop, partner_pose.binding.sampled);
-        partner_pose.binding.plane_offset = plane_z ? std::optional{*plane_z - actor.GetPosition().z} : std::nullopt;
+        partner_pose.binding.world_offset = plane_z ? std::optional{RE::NiPoint3{0.0F, 0.0F, *plane_z - actor.GetPosition().z}} : std::nullopt;
         partner_pose.local_sampled = Pairing::Clock::now();
         return true;
     }
@@ -663,18 +707,23 @@ namespace SkyEmote
         partner_pose.binding.active = false;
     }
 
-    void StopDirectPose()
+    void StopDirectPose(const RE::NiAVObject* root, bool discard)
     {
         const std::scoped_lock lock(pose_mutex);
-        // The next copy restores a retained local only if it still matches our last write.
-        binding.active = false;
-        partner_pose.binding.active = false;
+        if (discard) {
+            RemoveBinding(root);
+        } else if (const auto found = bindings.find(root); found != bindings.end()) {
+            // The next copy restores a retained local only if it still matches our last write.
+            found->second.primed = false;
+            found->second.active = false;
+        }
     }
 
     void DiscardDirectPose()
     {
         const std::scoped_lock lock(pose_mutex);
-        ClearBinding();
+        bindings.clear();
+        has_bindings.store(false);
         ClearPartner();
     }
 
@@ -686,7 +735,7 @@ namespace SkyEmote
         if (!root) return false;
         const RE::BSSpinLockGuard graph_lock(manager->GetRuntimeData().updateLock);
         const std::scoped_lock lock(pose_mutex);
-        if (binding.active || (nudge.root.get() == root && nudge.last_slot)) return false;
+        if (HasActiveBinding(root) || (nudge.root.get() == root && nudge.last_slot)) return false;
         for (const auto& graph : manager->graphs) {
             if (!graph || graph->rootNode != root || graph->holder != &player) continue;
             const auto* skeleton = Skeleton(*graph);

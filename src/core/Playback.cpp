@@ -142,15 +142,15 @@ namespace SkyEmote
         FacePlayback deferred_face;
         std::uint64_t deferred_face_session{};
 
-        void ReleaseFace(FacePlayback& face, RE::PlayerCharacter* player)
+        void ReleaseFace(FacePlayback& face, RE::Actor* actor, bool is_player = true)
         {
-            if (face.AppliedIntensity() > 0.0F && GetPoseEditorState() != PoseEditorState::Closed) {
+            if (is_player && face.AppliedIntensity() > 0.0F && GetPoseEditorState() != PoseEditorState::Closed) {
                 // Body playback can end while the editor is still displaying its captured pose.
                 deferred_face = std::exchange(face, {});
                 deferred_face_session = session_id.load();
                 deferred_face_active.store(true);
             } else {
-                face.Release(player);
+                face.Release(actor);
             }
         }
 
@@ -197,7 +197,10 @@ namespace SkyEmote
         void ForgetPlayback(bool publish_status = true, bool reuse_pose = false)
         {
             if (!reuse_pose) {
-                if (playback && playback->Direct()) StopDirectPose();
+                if (playback && playback->Direct()) {
+                    StopDirectPose(playback->root.get());
+                    if (playback->paired_start) StopPairedPartnerPose();
+                }
                 playback_window.Close();
             }
             if (playback && playback->face.Active() && playback->session == session_id.load()) {
@@ -406,11 +409,11 @@ namespace SkyEmote
             if (face) playback->face.Start(*player, *face, FaceIntensity());
         }
 
-        void UpdateOwnedFace(FacePlayback& face, RE::PlayerCharacter& player)
+        void UpdateOwnedFace(FacePlayback& face, RE::Actor& actor, bool is_player = true)
         {
-            const auto editor = GetPoseEditorState();
+            const auto editor = is_player ? GetPoseEditorState() : PoseEditorState::Closed;
             if (editor == PoseEditorState::EditingFace) return;
-            face.Update(player, editor == PoseEditorState::Holding ? face.AppliedIntensity() : FaceIntensity());
+            face.Update(actor, editor == PoseEditorState::Holding ? face.AppliedIntensity() : FaceIntensity());
         }
 
         void TickDeferredFace()
@@ -681,7 +684,7 @@ namespace SkyEmote
                     } else {
                         playback->clip_elapsed = sample;
                     }
-                    if (!UpdateDirectPose(clip, sample, loop, playback->paired_plane_z)) {
+                    if (!UpdateDirectPose(*player, clip, sample, loop, playback->paired_plane_z)) {
                         InterruptPlayback();
                         return;
                     }
@@ -953,7 +956,7 @@ namespace SkyEmote
                     if (direct) {
                         const auto& clip = playback->direct_clips.front();
                         playback->clip_elapsed = plan.first_elapsed;
-                        if (!StartDirectPose(*player, clip) || !UpdateDirectPose(clip, plan.first_elapsed, false)) {
+                        if (!StartDirectPose(*player, clip) || !UpdateDirectPose(*player, clip, plan.first_elapsed, false)) {
                             ForgetPlayback();
                             PublishCommandResult("The player's skeleton could not resume the direct clip.", true);
                             return;
@@ -1003,7 +1006,7 @@ namespace SkyEmote
         TryStep(player);
         if (!playback) return false;
         const auto time = Pairing::PlaybackTime(std::chrono::duration<double>(Clock::now() - start).count(), uplink_seconds);
-        if (!UpdateDirectPose(playback->direct_clips.front(), time.sample, loop, plane_z)) {
+        if (!UpdateDirectPose(*player, playback->direct_clips.front(), time.sample, loop, plane_z)) {
             ForgetPlayback();
             PublishCommandResult("The player's skeleton could not start the paired clip.", true);
             return false;
