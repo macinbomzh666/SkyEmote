@@ -262,6 +262,7 @@ namespace SkyEmote
         std::map<ActorTarget, ActorPlayback> npc_slots;
         bool view_dirty = true;
         Clock::time_point next_actor_scan{};
+        Clock::time_point next_unstuck{};
         PlaybackWindow<PlayerHubAPI::IVPlayerHub1> playback_window;
         struct FacePreview
         {
@@ -2066,6 +2067,32 @@ namespace SkyEmote
         });
     }
 
+    void QueueUnstuck()
+    {
+        const auto request = IssueRequest(PlayerTarget);
+        QueueTask([request] {
+            if (!CurrentRequest(PlayerTarget, request)) return;
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (Clock::now() < next_unstuck || PlaybackPaused() || DialogueOpen() ||
+                !CannotStart(player).empty() || InFurniture(*player) ||
+                player->AsActorState()->GetKnockState() != RE::KNOCK_STATE_ENUM::kNormal) {
+                PublishCommandResult(player_slot, "Wait until you are standing on solid ground to use Unstuck.", true);
+                return;
+            }
+
+            // A vanilla animation can stay frozen after the playback slot has already cleared.
+            CancelPairing();
+            StopFacePreview(player);
+            StopOwnedPlayback(player_slot, player, true);
+            if (!KnockDownInPlace(*player)) {
+                PublishCommandResult(player_slot, "Unstuck could not access player physics.", true);
+                return;
+            }
+            next_unstuck = Clock::now() + std::chrono::seconds(2);
+            PublishCommandResult(player_slot, "Unstuck requested. Let your character get back up.");
+        });
+    }
+
     void QueueStopAll(ActorTarget selected)
     {
         std::uint64_t cutoff;
@@ -2134,6 +2161,7 @@ namespace SkyEmote
         player_slot.view.animation_rate = player_rate;
         npc_slots.clear();
         next_actor_scan = {};
+        next_unstuck = {};
         view_dirty = true;
         ready.store(value);
         PublishView();

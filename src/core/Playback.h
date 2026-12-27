@@ -70,6 +70,7 @@ namespace SkyEmote
         Pairing::Part part, bool draw, std::optional<float> plane_z);
     void QueueStop(ActorTarget target = PlayerTarget);
     void QueueStopAll(ActorTarget selected = PlayerTarget);
+    void QueueUnstuck();
     void SetAnimationRate(ActorTarget target, int tenths);
     inline constexpr unsigned DefaultFacePlaybackIntensity = 85;
     inline constexpr unsigned MaxFacePlaybackIntensity = 150;

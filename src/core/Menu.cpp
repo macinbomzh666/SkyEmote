@@ -653,7 +653,8 @@ namespace SkyEmote
             };
             const float stop = button_width("Stop animation");
             const float all = button_width("Stop all animations");
-            const float state_width = available - stop - all - spacing * 2.0F;
+            const float unstuck = button_width("Unstuck");
+            const float state_width = available - stop - all - unstuck - spacing * 3.0F;
             const bool inline_state = state_width >= ImGui::CalcTextSize("State: Playing").x;
             const auto label = "State: " + DisplayState(actor.status) +
                 (actor.status.transitioning ? " (transitioning)" : "");
@@ -667,6 +668,18 @@ namespace SkyEmote
             if (both_stops_fit) ImGui::SameLine();
             if (ImGui::Button("Stop all animations", ImVec2(all, height))) QueueStopAll(actor.target);
             ImGui::SetItemTooltip("Stop SkyEmote playback for all actors.");
+
+            const float used = both_stops_fit ? stop + spacing + all : all;
+            if (used + spacing + unstuck <= available) ImGui::SameLine();
+            const bool player = actor.target == PlayerTarget;
+            ImGui::BeginDisabled(!player);
+            if (ImGui::Button("Unstuck", ImVec2(unstuck, height))) QueueUnstuck();
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("%s", player ?
+                    "Stop your emote and briefly ragdoll to recover from a frozen pose. Use on level ground." :
+                    "Select your character to use Unstuck.");
+            }
         }
 
         void DrawFooter(const CommandResult& result)

@@ -23,6 +23,13 @@ stops the selected actor. **Stop all animations** ends SkyEmote's playback
 across all actors. For a local pair, stopping either actor ends both roles.
 The gameplay Stop key, gesture wheel and Quick Emote still target the player.
 
+If your character stays frozen in a pose after moving or stopping an emote,
+select your character in **Actor**. On level ground, press **Unstuck**
+next to the Stop buttons.
+This ends your current emote, including both roles of a local pair, and
+briefly puts your character into ragdoll so Skyrim can play its get-up
+animation. It also works after the emote has ended. Avoid ledges and steep slopes.
+
 For solo and local paired emotes, SkyEmote asks NPCs to leave any chair,
 bed or workstation they are using, then temporarily pauses their normal
 AI routine. While SkyEmote holds the NPC, it suppresses ambient greetings,
