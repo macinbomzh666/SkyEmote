@@ -472,8 +472,9 @@ namespace SkyEmote
             if (clicked) navigation.SelectPage(id);
         }
 
-        void DrawCatalogue(const PlaybackStatus& status, bool search_edited)
+        void DrawCatalogue(const ActorPlaybackView& actor, bool search_edited)
         {
+            const auto& status = actor.status;
             if (search_edited) navigation.EditSearch(!search.empty());
             const bool paired_available = PairedEmotesAvailable();
             if (!paired_available && navigation.page == "@playerhub") navigation.SelectPage("@favorites");
@@ -567,9 +568,8 @@ namespace SkyEmote
             return status.state;
         }
 
-        void DrawFooter()
+        void DrawFooter(const CommandResult& result)
         {
-            const auto result = GetCommandResult();
             const auto warnings = GetPackWarnings();
             const auto settings_error = GetInputSettings().save_error;
             const auto errors = GetPacks().errors.size() + (favorites.Error().empty() ? 0 : 1);
@@ -578,11 +578,11 @@ namespace SkyEmote
             if (!settings_error.empty()) summary += "Settings not saved. ";
             if (errors) summary += std::to_string(errors) + " loading error(s). ";
             if (!warnings->empty()) summary += std::to_string(warnings->size()) + " pack warning(s). ";
-            if (errors || !settings_error.empty() || !warnings->empty() || (result && result->error)) summary += "See SkyEmote.log. ";
-            summary += result && !result->message.empty() ? result->message : "Ready.";
+            if (errors || !settings_error.empty() || !warnings->empty() || result.error) summary += "See SkyEmote.log. ";
+            summary += !result.message.empty() ? result.message : "Ready.";
             std::replace(summary.begin(), summary.end(), '\n', ' ');
             std::replace(summary.begin(), summary.end(), '\r', ' ');
-            const bool error = errors || !settings_error.empty() || !hotkey_notice.empty() || (result && result->error);
+            const bool error = errors || !settings_error.empty() || !hotkey_notice.empty() || result.error;
             const auto color = error ? ImVec4(1.0F, 0.35F, 0.35F, 1.0F) :
                 !warnings->empty() ? ImVec4(1.0F, 0.8F, 0.3F, 1.0F) : ImGui::GetStyleColorVec4(ImGuiCol_Text);
             const auto text_width = ImGui::GetContentRegionAvail().x;
@@ -591,6 +591,7 @@ namespace SkyEmote
             DrawItemLabel(summary);
             ImGui::PopStyleColor();
         }
+
     }
 
     void LoadMenuFavorites(const std::filesystem::path& file, const std::filesystem::path& legacy,
@@ -676,9 +677,10 @@ namespace SkyEmote
         bool open = true;
         if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             DrawMenuPairInvite();
-            const auto status = GetPlaybackStatus();
-            const auto label = "State: " + DisplayState(*status) +
-                (status->transitioning ? " (transitioning)" : "");
+            const auto roster = GetPlaybackView();
+            const auto& actor = roster->player;
+            const auto label = "State: " + DisplayState(actor.status) +
+                (actor.status.transitioning ? " (transitioning)" : "");
             const auto stop_width = std::max(100.0F * scale, ImGui::CalcTextSize("Stop animation").x + ImGui::GetStyle().FramePadding.x * 4.0F);
             const auto stop_height = ImGui::GetFrameHeight() * 1.25F;
             const auto state_width = ImGui::GetContentRegionAvail().x - stop_width - ImGui::GetStyle().ItemSpacing.x;
@@ -696,9 +698,9 @@ namespace SkyEmote
                 folded_search = FoldMenuSearch(search);
                 search_dirty = true;
             }
-            DrawCatalogue(*status, search_edited);
+            DrawCatalogue(actor, search_edited);
             ImGui::Separator();
-            DrawFooter();
+            DrawFooter(actor.result);
             if (binding_favorite && IsCapturingFavoriteKey()) {
                 ImGui::SetTooltip("Press a key to bind. Escape clears the binding.");
             }

@@ -70,18 +70,11 @@ namespace SkyEmote
         std::atomic<unsigned> face_playback_intensity{DefaultFacePlaybackIntensity};
         std::atomic<bool> face_preview_active{false};
         std::atomic<bool> deferred_face_active{false};
-        // Latest immutable message/error snapshot. The render thread can read it while tasks replace it.
-        std::atomic<std::shared_ptr<const CommandResult>> billboard{
-            std::make_shared<const CommandResult>()};
-
-        // Main-thread playback publishes immutable state snapshots for the render thread.
-        std::atomic<std::shared_ptr<const PlaybackStatus>> playback_status{
-            std::make_shared<const PlaybackStatus>()};
-
-        std::mutex request_mutex;
-        ActorRequests requests;
         std::atomic<bool> player_active{false};
         std::atomic<bool> any_active{false};
+        std::atomic<std::shared_ptr<const PlaybackView>> published_view{std::make_shared<const PlaybackView>()};
+        std::mutex request_mutex;
+        ActorRequests requests;
         // Render/load notifications set this when scheduling work. The main-thread task clears
         // it after updating, so a slow frame cannot accumulate duplicate playback updates.
         std::atomic<bool> update_pending{false};
@@ -208,7 +201,6 @@ namespace SkyEmote
         std::map<ActorTarget, ActorPlayback> npc_slots;
         bool view_dirty = true;
         Clock::time_point next_actor_scan{};
-        auto& playback = player_slot.playing;
         PlaybackWindow<PlayerHubAPI::IVPlayerHub1> playback_window;
         struct FacePreview
         {
@@ -237,6 +229,30 @@ namespace SkyEmote
         {
             const std::lock_guard lock(request_mutex);
             return requests.Current(target, request, partner);
+        }
+
+        void PublishView()
+        {
+            if (!std::exchange(view_dirty, false)) return;
+            auto view = std::make_shared<PlaybackView>();
+            view->session = session_id.load();
+            view->player = player_slot.view;
+            bool active = player_slot.playing.has_value();
+            for (const auto& [target, slot] : npc_slots) {
+                active |= slot.playing.has_value();
+                if (slot.nearby) view->npcs.push_back(slot.view);
+            }
+            std::ranges::sort(view->npcs, [](const ActorPlaybackView& a, const ActorPlaybackView& b) {
+                return a.name == b.name ? a.target < b.target : a.name < b.name;
+            });
+            player_active.store(player_slot.playing.has_value());
+            any_active.store(active);
+            published_view.store(std::move(view));
+        }
+
+        float AnimationRate(const ActorPlayback& slot)
+        {
+            return static_cast<float>(slot.view.animation_rate) / NormalAnimationRate;
         }
 
         void ReleaseFace(FacePlayback& face, RE::Actor* actor, bool is_player = true)
@@ -275,22 +291,24 @@ namespace SkyEmote
             }
         }
 
-        void PublishCommandResult(std::string message, bool error = false)
+        void PublishCommandResult(ActorPlayback& slot, std::string message, bool error = false,
+            Feedback feedback = Feedback::Menu)
         {
-            if (!message.empty()) {
-                if (error) SKSE::log::warn("Playback: {}", message);
-                else SKSE::log::info("Playback: {}", message);
+            LogPlaybackResult(message, error);
+            if (feedback == Feedback::Menu) {
+                slot.view.result = {std::move(message), error};
+                view_dirty = true;
             }
-            billboard.store(std::make_shared<const CommandResult>(std::move(message), error));
         }
 
-        void PublishCommandResult(ActorPlayback&, std::string message, bool error = false, Feedback = Feedback::Menu)
+        void ReportPlayback(ActorPlayback& slot, std::string message, bool error = false)
         {
-            PublishCommandResult(std::move(message), error);
+            PublishCommandResult(slot, std::move(message), error, slot.playing->feedback);
         }
 
         void PublishStatus(ActorPlayback& slot)
         {
+            const auto& playback = slot.playing;
             std::string state;
             bool transitioning = false;
             if (playback) {
@@ -301,11 +319,12 @@ namespace SkyEmote
                     state = playback->name;
                 }
             }
-            playback_status.store(std::make_shared<const PlaybackStatus>(state, transitioning,
-                playback ? playback->options.state_scope : ""));
+            slot.view.status = {std::move(state), transitioning,
+                playback ? playback->options.state_scope : "",
+                playback ? playback->rate_support : AnimationRateSupport::Available};
+            slot.view.playing = playback && playback->step_started;
+            view_dirty = true;
         }
-
-        void PublishStatus() { PublishStatus(player_slot); }
 
         void ReleaseNpcPackage(Playback& playback)
         {
@@ -597,26 +616,28 @@ namespace SkyEmote
         // Run menu requests through SKSE so the render thread never accesses actors.
         // The session check prevents a request from running after another character/save loads.
         template <class Action>
-        void QueueTask(Action action)
+        bool QueueTask(Action action)
         {
             const auto queued_session_id = session_id.load();
             if (!ready.load()) {
-                PublishCommandResult("Load a game before using playback.", true);
-                return;
+                LogPlaybackResult("Load a game before using playback.", true);
+                return false;
             }
             const auto* tasks = SKSE::GetTaskInterface();
             if (!tasks) {
-                PublishCommandResult("SKSE task interface is unavailable.", true);
-                return;
+                LogPlaybackResult("SKSE task interface is unavailable.", true);
+                return false;
             }
             tasks->AddTask([queued_session_id, action = std::move(action)] {
                 const std::scoped_lock lock(playback_state_mutex);
                 if (queued_session_id == session_id.load() && ready.load()) {
                     action();
+                    PublishView();
                 } else {
                     SKSE::log::debug("Playback task discarded: queuedSession={} currentSession={} ready={}", queued_session_id, session_id.load(), ready.load());
                 }
             });
+            return true;
         }
 
         // A sink is a listener Skyrim calls for graph events. Register it before a prepared
@@ -665,6 +686,14 @@ namespace SkyEmote
             return false;
         }
 
+        auto& playback = player_slot.playing;
+
+        void PublishCommandResult(std::string message, bool error = false)
+        {
+            PublishCommandResult(player_slot, std::move(message), error);
+        }
+
+        void PublishStatus() { PublishStatus(player_slot); }
         void ForgetPlayback(bool publish = true, bool reuse = false) { ForgetPlayback(player_slot, publish, reuse); }
         bool ResetGraph(RE::Actor* actor, bool native = false) { return ResetGraph(player_slot, actor, native); }
         bool OwnsGraph(RE::Actor* actor) { return OwnsGraph(player_slot, actor); }
@@ -1016,20 +1045,22 @@ namespace SkyEmote
             return (ui && ui->GameIsPaused()) || (main && main->GetRuntimeData().freezeTime);
         }
 
-        void TickPlayback()
+        void TickPlayback(ActorPlayback& slot)
         {
+            auto& playback = slot.playing;
             if (!playback) {
                 return;
             }
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (!OwnsGraph(player)) {
+            auto* actor = RE::PlayerCharacter::GetSingleton();
+            if (!OwnsGraph(slot, actor)) {
                 // Never send old cleanup events into a newly loaded save or rebuilt model.
-                ForgetPlayback();
+                ForgetPlayback(slot);
                 return;
             }
+            const auto feedback = playback->feedback;
             if (playback->face.Active()) {
-                if (DialogueOpen()) playback->face.Release(player);
-                else if (!face_preview) UpdateOwnedFace(playback->face, *player);
+                if (slot.IsPlayer() && DialogueOpen()) playback->face.Release(actor);
+                else if (!slot.IsPlayer() || !face_preview) UpdateOwnedFace(playback->face, *actor, slot.IsPlayer());
             }
             const auto now = Clock::now();
             // Bound timer advancement after a stalled frame instead of skipping whole animation phases.
@@ -1051,15 +1082,15 @@ namespace SkyEmote
             }
             const bool direct = playback->Direct();
             if (paused || (direct && GetPoseEditorState() != PoseEditorState::Closed)) {
-                if (playback->staged_pair) InterruptPlayback();
+                if (playback->staged_pair) InterruptSlot(slot, actor);
                 return;
             }
-            const auto* state = player->AsActorState();
-            if (player->IsDead() || player->IsInKillMove() || player->IsInRagdollState() ||
+            const auto* state = actor->AsActorState();
+            if (actor->IsDead() || actor->IsInKillMove() || actor->IsInRagdollState() ||
                 (state && state->IsStaggered())) {
                 // The game owns these transitions. Do not force its graph back to standing.
-                ForgetPlayback();
-                PublishCommandResult("Emote interrupted.");
+                ForgetPlayback(slot);
+                PublishCommandResult(slot, "Emote interrupted.", false, feedback);
                 return;
             }
             // Free-camera controls move the camera. They must not cancel the actor's idle.
@@ -1067,28 +1098,28 @@ namespace SkyEmote
             // also catches held keys, a controller stick and auto-move in either view.
             // Authored walking emotes may move themselves, but user movement still cancels.
             if (PlayerMovementRequested()) {
-                InterruptPlayback();
+                InterruptSlot(slot, actor);
                 return;
             }
             float speed = 0.0F;
-            player->GetGraphVariableFloat("Speed", speed);
+            actor->GetGraphVariableFloat("Speed", speed);
             // Ignore small residual speeds while an idle settles. Authored walking gestures
             // may move themselves, but actual movement buttons still interrupt through Input.
             // Do not cancel on weapon state here. Native idles can draw a prop/weapon during
             // their own entry. Ready Weapon and attack inputs already interrupt through Input.
             const bool settling_after_alignment = playback->paired_start &&
                 now - *playback->paired_start < std::chrono::milliseconds{350};
-            if (!state || state->IsSwimming() || player->IsOnMount() || player->IsInMidair() ||
+            if (!state || state->IsSwimming() || actor->IsOnMount() || actor->IsInMidair() ||
                 (!free_camera && !playback->options.allow_movement && !settling_after_alignment && speed > 5.0F)) {
-                InterruptPlayback();
+                InterruptSlot(slot, actor);
                 return;
             }
             if (direct) {
-                if (player->IsInCombat() || player->GetOccupiedFurniture() ||
+                if (actor->IsInCombat() || actor->GetOccupiedFurniture() ||
                     state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal ||
                     (playback->phase != Phase::WaitingForWeapon &&
-                        !PairedStanceReady(*player, playback->paired_drawn))) {
-                    InterruptPlayback();
+                        !StanceReady(*actor, playback->paired_drawn))) {
+                    InterruptSlot(slot, actor);
                     return;
                 }
                 if (playback->step_started) {
@@ -1109,13 +1140,13 @@ namespace SkyEmote
                     } else {
                         playback->clip_elapsed = sample;
                     }
-                    if (!UpdateDirectPose(*player, clip, sample, loop, playback->paired_plane_z)) {
-                        InterruptPlayback();
+                    if (!UpdateDirectPose(*actor, clip, sample, loop, playback->paired_plane_z)) {
+                        InterruptSlot(slot, actor);
                         return;
                     }
-                    if (playback->paired_partner && !UpdatePairedPeer(player_slot, *player, now, sample)) {
+                    if (playback->paired_partner && !UpdatePairedPeer(slot, *actor, now, sample)) {
                         if (playback->staged_pair) {
-                            InterruptPlayback();
+                            InterruptSlot(slot, actor);
                             return;
                         }
                         StopPairedPartnerPose();
@@ -1124,7 +1155,7 @@ namespace SkyEmote
                     if (playback->phase == Phase::Playing) {
                         const auto duration = playback->options.duration_seconds;
                         if (!loop && playback->clip_elapsed >= (duration > 0.0 ? duration : clip.seconds)) {
-                            FinishDirectPlayback(player_slot, *player, clip.seconds, now);
+                            FinishDirectPlayback(slot, *actor, clip.seconds, now);
                         }
                         return;
                     }
@@ -1145,32 +1176,32 @@ namespace SkyEmote
             }
             if (finished && playback->options.repeat_interval_seconds == 0.0) {
                 // A stateful gesture can finish while its underlying body idle continues.
-                ReleaseFace(playback->face, player);
+                ReleaseFace(playback->face, actor, slot.IsPlayer());
             }
             if (playback->phase == Phase::WaitingForWeapon) {
                 if (playback->elapsed >= 4.0) {
                     ForgetPlayback();
                     PublishCommandResult("Weapon transition did not finish. Emote cancelled.", true);
-                } else PrepareAfterSheathing(player);
+                } else PrepareAfterSheathing(actor);
             } else if (playback->phase == Phase::Preparing) {
                 // Keep Stop/Start separation after the weapon has fully sheathed.
                 if (playback->elapsed >= 4.0) {
                     ForgetPlayback();
                     PublishCommandResult("The player did not become ready for the emote.", true);
                 } else if (playback->elapsed >= 0.6 && state->GetWeaponState() == RE::WEAPON_STATE::kSheathed &&
-                           (direct || SubscribeCompletion(player))) {
+                           (direct || SubscribeCompletion(slot, actor))) {
                     playback->phase = Phase::Sequence;
                     playback->elapsed = 0.0;
-                    TryStep(player);
+                    TryStep(actor);
                 }
             } else if (playback->phase == Phase::Sequence) {
                 if (!playback->step_started) {
                     playback->retry_wait += delta;
                     if (playback->elapsed >= 4.0) {
                         const auto event = playback->steps[playback->step_index].event;
-                        RejectAction(player, event);
+                        RejectAction(actor, event);
                     } else if (playback->retry_wait >= 0.25) {
-                        TryStep(player);
+                        TryStep(actor);
                     }
                 } else if (playback->elapsed >= playback->steps[playback->step_index].seconds) {
                     const auto& step = playback->steps[playback->step_index];
@@ -1180,7 +1211,7 @@ namespace SkyEmote
                     playback->elapsed = 0.0;
                     if (playback->step_index + 1 == playback->steps.size()) {
                         if (playback->direct_loop) {
-                            if (!StartDirectPose(*player, *playback->direct_loop)) {
+                            if (!StartDirectPose(*actor, *playback->direct_loop)) {
                                 ForgetPlayback();
                                 PublishCommandResult("The player's skeleton could not start the loop clip.", true);
                                 return;
@@ -1192,7 +1223,7 @@ namespace SkyEmote
                     } else {
                         ++playback->step_index;
                         playback->step_started = false;
-                        TryStep(player);
+                        TryStep(actor);
                     }
                 }
             } else if (finished && playback->options.repeat_interval_seconds == 0.0 && playback->options.state.empty()) {
@@ -1207,16 +1238,16 @@ namespace SkyEmote
                 const auto name = playback->name;
                 const bool native_idle = playback->native_idle_started;
                 ForgetPlayback();
-                ResetGraph(player, native_idle);
+                ResetGraph(slot, actor, native_idle);
                 PublishCommandResult("Finished " + name + ".");
             } else if (playback->options.repeat_interval_seconds > 0.0 &&
                        playback->elapsed >= playback->options.repeat_interval_seconds) {
                 // Repeat only authored native one-shots. True graph loops receive one start.
                 // Send at most once per update so a pause/stall cannot produce a catch-up burst.
                 playback->elapsed = 0.0;
-                if (!SendMainEvent(player)) {
+                if (!SendMainEvent(actor)) {
                     const auto event = playback->event;
-                    RejectAction(player, event);
+                    RejectAction(actor, event);
                 }
             }
         }
@@ -1225,6 +1256,18 @@ namespace SkyEmote
     unsigned FacePlaybackIntensity()
     {
         return face_playback_intensity.load();
+    }
+
+    void SetAnimationRate(ActorTarget target, int tenths)
+    {
+        const auto rate = tenths < 0 ? std::clamp(tenths, -MaxAnimationRate, -MinAnimationRate) :
+            std::clamp(tenths, MinAnimationRate, MaxAnimationRate);
+        QueueTask([target, rate] {
+            if (auto* slot = FindSlot(target); slot && slot->view.animation_rate != rate) {
+                slot->view.animation_rate = rate;
+                view_dirty = true;
+            }
+        });
     }
 
     void SetFacePlaybackIntensity(unsigned percent)
@@ -1250,23 +1293,25 @@ namespace SkyEmote
             if (intensity == 0.0F) return;
             auto* player = RE::PlayerCharacter::GetSingleton();
             if (!player || !player->Is3DLoaded() || player->IsDead() || DialogueOpen()) {
-                PublishCommandResult("Load a living player outside dialogue to test an expression.", true);
+                PublishCommandResult(player_slot, "Load a living player outside dialogue to test an expression.", true);
                 return;
             }
             if (GetPoseEditorState() != PoseEditorState::Closed) {
-                PublishCommandResult("Close the pose editor before testing an expression.", true);
+                PublishCommandResult(player_slot, "Close the pose editor before testing an expression.", true);
                 return;
             }
             if (deferred_face.Active()) ReleaseDeferredFace(player);
             StopFacePreview(player);
             // Suspend the emote face without discarding it. If the emote is still
             // playing after the preview, the next playback tick can resume it.
-            if (OwnsGraph(player) && playback->face.Active()) playback->face.Update(*player, 0.0F);
+            if (OwnsGraph(player_slot, player) && player_slot.playing->face.Active()) {
+                player_slot.playing->face.Update(*player, 0.0F);
+            }
             auto& preview = face_preview.emplace(FacePreview{{}, Clock::now() + std::chrono::seconds(5), session_id.load()});
             preview.face.Start(*player, pose, intensity);
             if (!preview.face.Active()) {
                 StopFacePreview(player);
-                PublishCommandResult("Player face controls are unavailable.", true);
+                PublishCommandResult(player_slot, "Player face controls are unavailable.", true);
                 return;
             }
             face_preview_active.store(true);
@@ -1302,7 +1347,7 @@ namespace SkyEmote
             !std::all_of(options.setup.begin(), options.setup.end(), [](const PlaybackStep& step) {
                 return std::isfinite(step.seconds) && step.seconds > 0.0;
             })) {
-            PublishCommandResult("Invalid playback timing.", true);
+            LogPlaybackResult("Invalid playback timing.", true);
             return;
         }
         QueueTask([event, name, options, request] {
@@ -1451,6 +1496,7 @@ namespace SkyEmote
                 SKSE::log::info("Paired partner pose unavailable for the peer skeleton.");
             }
         }
+        PublishView();
         return true;
     }
 
@@ -1495,14 +1541,13 @@ namespace SkyEmote
     void InterruptPlayback()
     {
         InterruptSlot(player_slot, RE::PlayerCharacter::GetSingleton());
+        PublishView();
     }
 
     void QueuePlaybackUpdate()
     {
-        if ((!player_active.load() && !FacePreviewActive() && !deferred_face_active.load()) ||
-            update_pending.exchange(true)) {
-            return;
-        }
+        if ((!any_active.load() && !FacePreviewActive() && !deferred_face_active.load() && !(ready.load() && IsMenuOpen())) ||
+            update_pending.exchange(true)) return;
         const auto* tasks = SKSE::GetTaskInterface();
         if (!tasks) {
             update_pending.store(false);
@@ -1512,7 +1557,10 @@ namespace SkyEmote
             const std::scoped_lock lock(playback_state_mutex);
             TickDeferredFace();
             TickFacePreview();
-            TickPlayback();
+            if (ready.load()) {
+                TickPlayback(player_slot);
+            }
+            PublishView();
             update_pending.store(false);
         });
     }
@@ -1520,34 +1568,54 @@ namespace SkyEmote
     void SetPlaybackReady(bool value)
     {
         SKSE::log::info("Playback readiness: ready={} nextSession={}", value, session_id.load() + 1);
+        const auto player_rate = player_slot.view.animation_rate;
+        if (any_active.load()) ReleasePlaybackBeforeLoad();
+        ClearNpcMovement();
         ready.store(false);
         ++session_id;
-        playback_status.store(std::make_shared<const PlaybackStatus>());
-        PublishCommandResult({});
+        {
+            const std::lock_guard lock(request_mutex);
+            requests.CancelAll();
+        }
+        player_slot = {};
+        player_slot.view.animation_rate = player_rate;
+        npc_slots.clear();
+        next_actor_scan = {};
+        view_dirty = true;
         ready.store(value);
-        QueuePlaybackUpdate();
+        PublishView();
     }
 
     void ReleasePlaybackBeforeLoad()
     {
+        ClearNpcMovement();
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        ForgetPlayback(player_slot);
+        for (auto& [target, slot] : npc_slots) {
+            const auto actor = slot.Resolve();
+            StopOwnedPlayback(slot, actor.get());
+        }
         playback_window.Close();
         DiscardDirectPose();
-        auto* player = RE::PlayerCharacter::GetSingleton();
         ReleaseDeferredFace(player);
         if (face_preview && face_preview->session == session_id.load()) face_preview->face.Release(player);
         StopFacePreview(player);
-        if (playback && playback->face.Active() && playback->session == session_id.load()) {
-            playback->face.Release(player);
+        PublishView();
+    }
+
+    void ReleaseNpcPackagesBeforeSave()
+    {
+        // SKSE dispatches kSaveGame before Skyrim serializes the actors.
+        // The next normal update reacquires the holds in this session.
+        for (auto& [target, slot] : npc_slots) {
+            if (!slot.playing) continue;
+            ReleaseNpcPackage(*slot.playing);
+            slot.playing->package_retry = 0.0;
         }
     }
 
-    std::shared_ptr<const PlaybackStatus> GetPlaybackStatus()
+    std::shared_ptr<const PlaybackView> GetPlaybackView()
     {
-        return playback_status.load();
-    }
-
-    std::shared_ptr<const CommandResult> GetCommandResult()
-    {
-        return billboard.load();
+        return published_view.load();
     }
 }

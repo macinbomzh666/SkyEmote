@@ -83,7 +83,8 @@ namespace SkyEmote
     void QueuePlaybackUpdate();
     // Called from SKSE's game-thread pre-load message while the old model is live.
     void ReleasePlaybackBeforeLoad();
+    // Called under playback_state_mutex before Skyrim writes an ESS.
+    void ReleaseNpcPackagesBeforeSave();
     void SetPlaybackReady(bool ready);
-    std::shared_ptr<const CommandResult> GetCommandResult();
-    std::shared_ptr<const PlaybackStatus> GetPlaybackStatus();
+    std::shared_ptr<const PlaybackView> GetPlaybackView();
 }
