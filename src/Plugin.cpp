@@ -12,6 +12,7 @@
 #include "core/PairedEmotes.h"
 #include "core/Startup.h"
 #include "core/UserData.h"
+#include "core/SelectionCatalogue.h"
 #include <RE/P/PlayerCharacter.h>
 #include <RE/U/UI.h>
 #include <mutex>
@@ -82,6 +83,8 @@ namespace
             SKSE::log::info("Pack loaded: id={} categories={} emotes={} graphRequirement={}",
                 pack.id, pack.categories.size(), emotes, pack.graph.has_value());
         }
+        SkyEmote::PublishSelectionCatalogue(catalogue, game / L"Data", SkyEmote::DirectPoseAvailable(),
+            SkyEmote::QueueExternalSoloEmote);
     }
 }
 
@@ -100,6 +103,12 @@ void SkyEmote::CheckInitialGameplay()
     if (!initial_gameplay.Enter()) return;
     const std::scoped_lock playback_guard(SkyEmote::playback_state_mutex);
     SetGameplayReady(true, "initial gameplay detected without a save-load/NewGame notification");
+}
+
+extern "C" __declspec(dllexport) const SkyEmoteSelectionAPI::InterfaceV2*
+SkyEmote_GetSelectionAPI(std::uint32_t version) noexcept
+{
+    return SkyEmote::GetSelectionAPI(version);
 }
 
 SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)

@@ -62,6 +62,7 @@ namespace SkyEmote
 
     void QueuePlay(std::string event, std::string name = {}, PlaybackOptions options = {},
         ActorTarget target = PlayerTarget);
+    bool QueueExternalSoloEmote(const Emote& emote);
     bool PairedStanceReady(RE::PlayerCharacter& player, bool draw);
     bool StartPairedPlayback(std::string name, PlaybackOptions options, PoseClip clip,
         std::chrono::steady_clock::time_point start, double uplink_seconds,

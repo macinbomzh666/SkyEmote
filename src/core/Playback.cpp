@@ -1892,6 +1892,34 @@ namespace SkyEmote
         QueueSoloPlay(std::move(event), std::move(name), std::move(options), Feedback::Menu, target);
     }
 
+    bool QueueExternalSoloEmote(const Emote& emote)
+    {
+        // The v2 caller is on the game thread. Check eligibility before replacing
+        // a queued request, then let the regular task recheck the actor and state.
+        const std::scoped_lock lock(playback_state_mutex);
+        if (!ready.load() || !SKSE::GetTaskInterface() || emote.action != EmoteAction::Play) return false;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!CannotStart(player).empty()) return false;
+        const auto& options = emote.playback;
+        const auto plan = PlanSoloPlayback(player_slot, player, emote.event, options);
+        if (plan.no_op) return false;
+        if (!options.clip.empty()) {
+            if (!CannotPlayDirect(*player).empty()) return false;
+            const auto data = GameDataDirectory();
+            const auto exists = [&](const std::string& clip) {
+                std::error_code error;
+                return std::filesystem::is_regular_file(data / ClipPath(options.state_scope, clip), error);
+            };
+            if ((!options.loop_clip.empty() && !exists(options.loop_clip)) ||
+                !std::ranges::all_of(plan.steps, [&](const PlaybackStep& step) { return exists(step.event); })) return false;
+        } else {
+            if (!HasAnimationGraph(player)) return false;
+            if (options.idle_form && (!player->GetActorRuntimeData().currentProcess ||
+                !FindNativeIdle(*options.idle_form, emote.event))) return false;
+        }
+        return QueueSoloPlay(emote.event, emote.name, options, Feedback::LogOnly, PlayerTarget);
+    }
+
     bool PairedStanceReady(RE::PlayerCharacter& player, bool draw)
     {
         return StanceReady(player, draw);

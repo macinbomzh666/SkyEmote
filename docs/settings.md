@@ -337,6 +337,13 @@ the rise or descent. These poses need the locally generated Vanilla pose clips.
 Addon state labels in the menu resolve to emote names while internal state IDs
 remain unchanged.
 
+## Emotes in other mods
+
+Other SKSE plugins can use the [selection API](selection-api.md) to show
+installed solo emotes in their own menus and request playback on your
+character. Choosing an emote and playing it are separate actions. The
+request uses SkyEmote's normal playback checks.
+
 ## Solo animation speed
 
 Under **Settings → Playback**, use **Solo animation speed** to set a speed

@@ -22,6 +22,9 @@ See [settings and usage](docs/settings.md), the [solo pack format](docs/packs.md
 Pack authors can [convert Skyrim HKX animations to SEP clips](docs/packs.md#convert-hkx-to-sep)
 and validate paired manifests with the [paired pack JSON Schema](docs/paired-pack.schema.json).
 
+SKSE plugins can [list solo emotes and request playback](docs/selection-api.md)
+through the optional selection API.
+
 ## Build on Fedora 44
 
 Run from this repository's directory. The paths below use `~/skyemote` as an
