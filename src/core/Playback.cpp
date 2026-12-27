@@ -1297,10 +1297,97 @@ namespace SkyEmote
             start_role(second_slot, second);
         }
 
+        void TickLocalPair(ActorPlayback& slot)
+        {
+            auto& a = *slot.playing;
+            auto& pair = *a.local_pair;
+            if (slot.view.target != pair.first) return;
+            auto* other = FindSlot(pair.second);
+            const auto first = slot.Resolve();
+            const auto second = other ? other->Resolve() : RE::NiPointer<RE::Actor>{};
+            const auto* player = RE::PlayerCharacter::GetSingleton();
+            const auto now = Clock::now();
+            const auto delta = std::clamp(std::chrono::duration<double>(now - pair.previous_tick).count(), 0.0, 0.25);
+            pair.previous_tick = now;
+            if (PlaybackPaused()) return;
+            if (!player || !other || !other->playing || other->playing->local_pair.get() != &pair ||
+                !OwnsGraph(slot, first.get()) || !OwnsGraph(*other, second.get()) ||
+                ((slot.IsPlayer() || other->IsPlayer()) && PlayerMovementRequested())) {
+                EndLocalPair(slot, "Paired emote interrupted.");
+                return;
+            }
+            auto reason = CannotPrepareLocalPair(first.get(), *player);
+            if (reason.empty()) reason = CannotPrepareLocalPair(second.get(), *player);
+            if (!reason.empty()) {
+                EndLocalPair(slot, reason, true);
+                return;
+            }
+            if (a.phase != Phase::Playing) {
+                if (!CurrentRequest(pair.first, a.request, pair.second)) {
+                    EndLocalPair(slot, "Paired emote canceled.");
+                    return;
+                }
+                const auto first_ready = PreparePairMember(slot, *first, delta);
+                if (!first_ready) {
+                    EndLocalPair(slot, first_ready.error(), true);
+                    return;
+                }
+                const auto second_ready = PreparePairMember(*other, *second, delta);
+                if (!second_ready) {
+                    EndLocalPair(slot, second_ready.error(), true);
+                } else if (*first_ready && *second_ready) {
+                    StartLocalPairPoses(slot, *first, *other, *second, *player);
+                }
+                return;
+            }
+            auto& b = *other->playing;
+            const auto valid = [delta](ActorPlayback& member, RE::Actor* actor, const RE::NiPoint3& partner) {
+                auto& playback = *member.playing;
+                if (member.IsPlayer()) {
+                    if (!StanceReady(*actor, playback.paired_drawn)) {
+                        SKSE::log::debug("Local pair player changed weapon stance");
+                        return false;
+                    }
+                } else if (!PrepareNpcForPlayback(playback, *actor, delta).has_value()) {
+                    // A pending correction keeps both poses on the same clock. Only errors end the pair.
+                    return false;
+                }
+                playback.pair_collision.Hold(*actor, member.IsPlayer());
+                const auto apart = playback.anchor - partner;
+                const auto offset = actor->GetPosition() - playback.anchor;
+                if (WithinPairMark(offset.x, offset.y, apart.x, apart.y)) return true;
+                SKSE::log::debug("Local pair actor moved horizontally: actor={:08X} offset=({}, {}) apart=({}, {})",
+                    actor->GetFormID(), offset.x, offset.y, apart.x, apart.y);
+                return false;
+            };
+            if (!valid(slot, first.get(), b.anchor) || !valid(*other, second.get(), a.anchor)) {
+                EndLocalPair(slot, "Paired emote interrupted.");
+                return;
+            }
+            const auto& first_clip = a.direct_clips.front();
+            const auto& second_clip = b.direct_clips.front();
+            const bool loop = a.options.mode == PlaybackMode::Loop;
+            pair.elapsed += delta;
+            if (!loop && pair.elapsed >= std::max(DirectDuration(a, first_clip), DirectDuration(b, second_clip))) {
+                EndLocalPair(slot, "Finished " + a.name + ".");
+                return;
+            }
+            if (!UpdateLocalPairPoses(*first, first_clip, *second, second_clip, pair.elapsed, loop, a.anchor, b.anchor)) {
+                EndLocalPair(slot, "Paired emote lost an actor's skeleton.", true);
+                return;
+            }
+            if (a.face.Active()) UpdateOwnedFace(a.face, *first, slot.IsPlayer());
+            if (b.face.Active()) UpdateOwnedFace(b.face, *second, other->IsPlayer());
+        }
+
         void TickPlayback(ActorPlayback& slot)
         {
             auto& playback = slot.playing;
             if (!playback) {
+                return;
+            }
+            if (playback->local_pair) {
+                TickLocalPair(slot);
                 return;
             }
             const auto resolved = slot.Resolve();
@@ -1861,6 +1948,79 @@ namespace SkyEmote
         }
         PublishView();
         return true;
+    }
+
+    RE::NiPointer<RE::Actor> ResolvePlaybackActor(ActorTarget target)
+    {
+        const auto* slot = FindSlot(target);
+        return slot ? slot->Resolve() : RE::NiPointer<RE::Actor>{};
+    }
+
+    void PrepareLocalPair(std::string name, LocalPairRole first, LocalPairRole second,
+        LocalPairPlacement placement, std::uint64_t request)
+    {
+        if (!CurrentRequest(first.target, request, second.target)) return;
+        auto* a = FindSlot(first.target);
+        auto* b = FindSlot(second.target);
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!a || !b || a == b || !player) return;
+        const auto first_actor = a->Resolve();
+        const auto second_actor = b->Resolve();
+        const auto validate = [&](ActorPlayback& slot, RE::Actor* actor, bool draw) -> std::string {
+            if (auto reason = CannotPrepareLocalPair(actor, *player); !reason.empty()) return reason;
+            if (slot.IsPlayer()) {
+                if (!StanceReady(*actor, draw)) return draw ? "Draw your weapon first." : "Sheathe your weapon first.";
+            } else if (HasOtherNpcAction(*actor, slot.playing ? slot.playing->npc_package : nullptr)) {
+                return "This NPC is finishing another AI action.";
+            }
+            return {};
+        };
+        auto reason = validate(*a, first_actor.get(), first.draw);
+        if (reason.empty()) reason = validate(*b, second_actor.get(), second.draw);
+        if (!reason.empty()) {
+            ReportLocalPairError(first.target, std::move(reason));
+            return;
+        }
+        if (a->IsPlayer() || b->IsPlayer()) {
+            CancelPairing();
+            StopFacePreview(player);
+        }
+        StopOwnedPlayback(*a, first_actor.get());
+        StopOwnedPlayback(*b, second_actor.get());
+        const auto pair = std::make_shared<LocalPair>(LocalPair{first.target, second.target, std::move(placement)});
+        const auto reserve_role = [&](ActorPlayback& slot, RE::Actor& actor, LocalPairRole role) {
+            slot.playing.emplace(Playback{{}, name, std::move(role.options),
+                session_id.load(), request, RE::NiPointer<RE::NiAVObject>(actor.Get3D(false))});
+            auto& playback = *slot.playing;
+            playback.direct_clips.push_back(std::move(role.clip));
+            playback.phase = slot.IsPlayer() ? Phase::WaitingForWeapon : Phase::PreparingNpc;
+            playback.rate_support = AnimationRateSupport::Paired;
+            playback.local_pair = pair;
+            playback.paired_drawn = role.draw;
+            RegisterPlayback(slot, actor);
+            PublishStatus(slot);
+            ReportPlayback(slot, "Preparing " + name + "...");
+        };
+        reserve_role(*a, *first_actor, std::move(first));
+        reserve_role(*b, *second_actor, std::move(second));
+        PublishView();
+    }
+
+    void ReportLocalPairError(ActorTarget target, std::string message)
+    {
+        if (auto* slot = FindSlot(target)) PublishCommandResult(*slot, std::move(message), true);
+    }
+
+    void QueueLocalPairCommand(ActorTarget first, ActorTarget second, std::function<void(std::uint64_t)> command)
+    {
+        std::uint64_t request;
+        {
+            const std::lock_guard lock(request_mutex);
+            request = requests.Issue(first, second);
+        }
+        QueueTask([first, second, request, command = std::move(command)] {
+            if (CurrentRequest(first, request, second)) command(request);
+        });
     }
 
     void QueueStop(ActorTarget target)

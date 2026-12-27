@@ -515,6 +515,60 @@ namespace SkyEmote
             return true;
         }
 
+        void BeginLocalPair(ActorTarget first, ActorTarget second, Clip clip, bool alternate, std::uint64_t request)
+        {
+            const auto host = ResolvePlaybackActor(first);
+            const auto guest = ResolvePlaybackActor(second);
+            const auto fail = [first](std::string message) { ReportLocalPairError(first, std::move(message)); };
+            if (!host || !guest || host.get() == guest.get()) {
+                fail("Both actors need to be available for the paired emote.");
+                return;
+            }
+            const auto& candidate = Definition(clip);
+            const bool guest_alternate = !candidate.other.empty() && !alternate;
+            const auto draw = [clip](RE::Actor& actor, bool role) {
+                const auto* left = actor.GetEquippedObject(true);
+                const auto* right = actor.GetEquippedObject(false);
+                return ReadyEquippedWeapon(PlaybackPart(clip, role),
+                    (left && left->As<RE::TESObjectWEAP>()) || (right && right->As<RE::TESObjectWEAP>()));
+            };
+            const bool host_draw = draw(*host, alternate);
+            const bool guest_draw = draw(*guest, guest_alternate);
+            auto motion = PreparePairMotion(candidate, *host, *guest, alternate);
+            if (!motion) {
+                fail("Both clips are required for this paired emote.");
+                return;
+            }
+            const bool move_host = first != PlayerTarget;
+            const bool move_guest = second != PlayerTarget;
+            auto placement = [clip, alternate, move_host, move_guest, scale = motion->scale](const RE::Actor& player_actor) {
+                const auto& definition = Definition(clip);
+                const auto anchor = Anchor(player_actor);
+                auto host_target = anchor;
+                auto guest_target = anchor;
+                if (!move_host) {
+                    guest_target = GuestTarget(definition, anchor, scale, alternate);
+                } else if (!move_guest) {
+                    host_target = GuestTarget(definition, anchor, scale, !alternate);
+                } else {
+                    host_target = InFrontOf(anchor);
+                    guest_target = GuestTarget(definition, host_target, scale, alternate);
+                    const auto separation = guest_target.position - host_target.position;
+                    const auto forward = Forward(anchor.heading);
+                    // Center the formation and keep its nearest role in front of the player.
+                    const auto offset = (forward * std::abs(separation.Dot(forward)) - separation) * 0.5F;
+                    host_target.position += offset;
+                    guest_target.position += offset;
+                }
+                const auto* cell = player_actor.GetParentCell();
+                if (move_host) host_target = GroundedGuestTarget(cell, host_target, false).value_or(host_target);
+                if (move_guest) guest_target = GroundedGuestTarget(cell, guest_target, false).value_or(guest_target);
+                return std::array{host_target, guest_target};
+            };
+            PrepareLocalPair(candidate.name, {first, std::move(motion->first), PairRoleOptions(candidate, alternate), host_draw},
+                {second, *motion->second, PairRoleOptions(candidate, guest_alternate), guest_draw}, std::move(placement), request);
+        }
+
         bool WritePairCalibration(bool mark)
         {
             LoadPose neutral;
