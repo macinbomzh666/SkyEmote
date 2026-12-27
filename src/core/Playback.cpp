@@ -686,22 +686,11 @@ namespace SkyEmote
             return false;
         }
 
-        auto& playback = player_slot.playing;
-
-        void PublishCommandResult(std::string message, bool error = false)
+        HeldState CurrentHeldState(ActorPlayback& slot, RE::Actor* actor)
         {
-            PublishCommandResult(player_slot, std::move(message), error);
-        }
-
-        void PublishStatus() { PublishStatus(player_slot); }
-        void ForgetPlayback(bool publish = true, bool reuse = false) { ForgetPlayback(player_slot, publish, reuse); }
-        bool ResetGraph(RE::Actor* actor, bool native = false) { return ResetGraph(player_slot, actor, native); }
-        bool OwnsGraph(RE::Actor* actor) { return OwnsGraph(player_slot, actor); }
-        bool SubscribeCompletion(RE::Actor* actor) { return SubscribeCompletion(player_slot, actor); }
-
-        HeldState CurrentHeldState(RE::PlayerCharacter* player)
-        {
-            if (!OwnsGraph(player) || playback->phase == Phase::WaitingForWeapon || playback->phase == Phase::Preparing) {
+            auto& playback = slot.playing;
+            if (!OwnsGraph(slot, actor) || playback->phase == Phase::PreparingNpc ||
+                playback->phase == Phase::WaitingForWeapon || playback->phase == Phase::Preparing) {
                 return {};
             }
             HeldState current{playback->options.state_scope, playback->state, {}};
@@ -712,46 +701,67 @@ namespace SkyEmote
             return current;
         }
 
-        void RejectAction(RE::PlayerCharacter* player, const std::string& event)
+        StateSequence PlanSoloPlayback(ActorPlayback& slot, RE::Actor* actor, const std::string& event,
+            const PlaybackOptions& options)
         {
+            auto& playback = slot.playing;
+            const bool direct = !options.clip.empty();
+            const bool same_backend = playback && direct == playback->Direct();
+            return PlanStateSequence(direct ? options.clip : event, options,
+                same_backend ? CurrentHeldState(slot, actor) : HeldState{});
+        }
+
+        void RejectAction(ActorPlayback& slot, RE::Actor* actor, const std::string& event)
+        {
+            auto& playback = slot.playing;
+            ResetGraphRate(slot.view.target);
             // A failed page-turn/rise must not throw away a reading/hovering state already reached.
             // Keep the parent pose, but stop retrying the rejected action or repeating its event.
             if (!playback->state.empty()) {
-                ReleaseFace(playback->face, player);
+                ReleaseFace(playback->face, actor, slot.IsPlayer());
                 playback->phase = Phase::Playing;
                 playback->options.mode = PlaybackMode::Loop;
                 playback->options.state = playback->state;
                 playback->options.duration_seconds = playback->options.repeat_interval_seconds = 0.0;
                 playback->elapsed = 0.0;
-                PublishStatus();
-                PublishCommandResult("Action rejected: " + event + ". Current state kept.", true);
+                PublishStatus(slot);
+                ReportPlayback(slot, "Action rejected: " + event + ". Current state kept.", true);
             } else {
                 const bool native_idle = playback->native_idle_started;
-                ForgetPlayback();
-                ResetGraph(player, native_idle);
-                PublishCommandResult("Animation rejected: " + event, true);
+                const auto feedback = playback->feedback;
+                const bool reset = slot.IsPlayer() || playback->graph_started;
+                ForgetPlayback(slot);
+                if (reset) ResetGraph(slot, actor, native_idle);
+                PublishCommandResult(slot, "Animation rejected: " + event, true, feedback);
             }
         }
 
-        bool SendMainEvent(RE::PlayerCharacter* player)
+        RE::TESIdleForm* FindNativeIdle(const IdleForm& reference, const std::string& event)
         {
+            auto* data = RE::TESDataHandler::GetSingleton();
+            auto* idle = data ? data->LookupForm<RE::TESIdleForm>(reference.id, reference.plugin) : nullptr;
+            return idle && idle->animEventName == RE::BSFixedString(event) ? idle : nullptr;
+        }
+
+        bool SendMainEvent(ActorPlayback& slot, RE::Actor* actor)
+        {
+            auto& playback = slot.playing;
             const auto& reference = playback->options.idle_form;
             if (!reference) {
-                const bool accepted = player->NotifyAnimationGraph(RE::BSFixedString(playback->event));
+                const bool accepted = actor->NotifyAnimationGraph(RE::BSFixedString(playback->event));
                 SKSE::log::debug("Graph event: request={} event={} accepted={}", playback->request, playback->event, accepted);
                 return accepted;
             }
-            auto* data = RE::TESDataHandler::GetSingleton();
-            auto* idle = data ? data->LookupForm<RE::TESIdleForm>(reference->id, reference->plugin) : nullptr;
-            auto* process = player->GetActorRuntimeData().currentProcess;
+            auto* idle = FindNativeIdle(*reference, playback->event);
+            auto* process = actor->GetActorRuntimeData().currentProcess;
             // The IDLE record selects engine action context. Sending only its ENAM string
             // can fail even when that event and its clip both exist in the behavior graph.
-            if (!idle || !process || idle->animEventName != RE::BSFixedString(playback->event)) {
+            if (!idle || !process) {
                 SKSE::log::warn("Native idle unavailable or event mismatch: {}|{:08X} event={}",
                     reference->plugin, reference->id, playback->event);
                 return false;
             }
-            const bool accepted = process->PlayIdle(player, idle, nullptr);
+            const bool accepted = process->PlayIdle(actor, idle, nullptr);
             playback->native_idle_started |= accepted;
             SKSE::log::info("Native idle start: {}|{:08X} event={} accepted={}",
                 reference->plugin, reference->id, playback->event, accepted);
@@ -769,16 +779,17 @@ namespace SkyEmote
             return static_cast<float>(FacePlaybackIntensity()) / 100.0F;
         }
 
-        void StartPlaybackFace(RE::PlayerCharacter* player)
+        void StartPlaybackFace(ActorPlayback& slot, RE::Actor* actor)
         {
-            if (playback->face.Active() || !OwnsGraph(player) || DialogueOpen() ||
-                GetPoseEditorState() != PoseEditorState::Closed) return;
-            if (deferred_face.Active()) ReleaseDeferredFace(player);
+            auto& playback = slot.playing;
+            if (playback->face.Active() || !OwnsGraph(slot, actor) ||
+                (slot.IsPlayer() && (DialogueOpen() || GetPoseEditorState() != PoseEditorState::Closed))) return;
+            if (slot.IsPlayer() && deferred_face.Active()) ReleaseDeferredFace(RE::PlayerCharacter::GetSingleton());
             const auto settings = GetFaceOverrideSettings();
             const auto custom = CustomExpressionPresets();
             const auto* preset = settings->enabled ? FindExpressionPreset(*custom, settings->preset) : nullptr;
             const auto* face = preset ? &preset->pose : playback->options.face ? &*playback->options.face : nullptr;
-            if (face) playback->face.Start(*player, *face, FaceIntensity());
+            if (face) playback->face.Start(*actor, *face, FaceIntensity());
         }
 
         void UpdateOwnedFace(FacePlayback& face, RE::Actor& actor, bool is_player = true)
@@ -853,28 +864,42 @@ namespace SkyEmote
             return {};
         }
 
-        void TryStep(RE::PlayerCharacter* player)
+        void TryStep(ActorPlayback& slot, RE::Actor* actor)
         {
+            auto& playback = slot.playing;
             const auto& step = playback->steps[playback->step_index];
             const bool main = playback->step_index + 1 == playback->steps.size();
             const bool direct = playback->Direct();
-            if (direct && !StartDirectPose(*player, playback->direct_clips[playback->step_index])) {
-                ForgetPlayback();
-                PublishCommandResult("The player's skeleton could not start the direct clip.", true);
-                return;
+            const bool reverse = main && !playback->paired_start && step.seconds == 0.0 &&
+                playback->options.requires_state.empty() && AnimationRate(slot) < 0.0F;
+            double initial_sample = 0.0;
+            if (direct) {
+                const auto& clip = playback->direct_clips[playback->step_index];
+                if (reverse && playback->options.mode == PlaybackMode::Once) {
+                    initial_sample = std::min(DirectDuration(*playback, clip), static_cast<double>(clip.seconds));
+                }
+                if (!StartDirectPose(*actor, clip, initial_sample)) {
+                    const auto feedback = playback->feedback;
+                    ForgetPlayback(slot);
+                    PublishCommandResult(slot, "The actor's skeleton could not start the direct clip.", true, feedback);
+                    return;
+                }
             }
-            if (!direct && (!SubscribeCompletion(player) || !(main ? SendMainEvent(player) :
-                player->NotifyAnimationGraph(RE::BSFixedString(step.event))))) {
+            ResetGraphRate(slot.view.target);
+            playback->graph_start_reversed = !direct && reverse;
+            playback->rate_support = playback->paired_start ? AnimationRateSupport::Paired : AnimationRateSupport::Available;
+            if (!direct && (!SubscribeCompletion(slot, actor) || !(main ? SendMainEvent(slot, actor) :
+                actor->NotifyAnimationGraph(RE::BSFixedString(step.event))))) {
                 const bool stateful = !playback->options.state.empty() || !playback->options.requires_state.empty() ||
                     !playback->options.setup.empty();
                 if (!stateful) {
                     const auto event = step.event;
-                    RejectAction(player, event);
+                    RejectAction(slot, actor, event);
                 } else {
                     // Native state transitions can accept the follow-up shortly after its timer.
                     // Retry rejected stateful events every 250 ms for at most four seconds.
                     if (playback->elapsed == 0.0) {
-                        PublishCommandResult("Waiting for the animation state...");
+                        ReportPlayback(slot, "Waiting for the animation state...");
                     }
                     playback->retry_wait = 0.0;
                 }
@@ -882,16 +907,18 @@ namespace SkyEmote
             }
             // Graph events, PlayIdle forms and direct clips all reach this point
             // after Skyrim accepts the step. Rejected attempts open no window.
-            playback_window.Open(PlayerHubAPI::Get());
+            if (slot.IsPlayer()) playback_window.Open(PlayerHubAPI::Get());
+            playback->graph_started |= !direct;
             SKSE::log::debug("Playback step accepted: request={} step={} event={} main={} waitSeconds={} elapsedBeforeAcceptance={}",
                 playback->request, playback->step_index, step.event, main, step.seconds, playback->elapsed);
             playback->step_started = true;
-            playback->elapsed = playback->retry_wait = playback->clip_elapsed = 0.0;
+            playback->elapsed = playback->retry_wait = 0.0;
+            playback->clip_elapsed = initial_sample;
             playback->previous_tick = Clock::now();
             // A loop's face starts with its first accepted setup or entry step.
             if (main || (playback->options.mode == PlaybackMode::Loop && playback->step_index == 0)) {
-                StopFacePreview(player);
-                StartPlaybackFace(player);
+                if (slot.IsPlayer()) StopFacePreview(RE::PlayerCharacter::GetSingleton());
+                StartPlaybackFace(slot, actor);
             }
             if (main) {
                 playback->started = playback->previous_tick;
@@ -899,30 +926,30 @@ namespace SkyEmote
                     playback->state = playback->options.state;
                     playback->phase = Phase::Playing;
                 }
-                PublishCommandResult((playback->options.mode == PlaybackMode::Loop ? "Looping " : "Started ") + playback->name + ".");
+                ReportPlayback(slot, (playback->options.mode == PlaybackMode::Loop ? "Looping " : "Started ") + playback->name + ".");
             } else {
-                PublishCommandResult("Entering " + (step.state_after.empty() ? playback->name : step.state_after) + "...");
+                ReportPlayback(slot, "Entering " + (step.state_after.empty() ? playback->name : step.state_after) + "...");
             }
-            PublishStatus();
+            PublishStatus(slot);
         }
 
-        void PrepareAfterSheathing(RE::PlayerCharacter* player)
+        void PrepareAfterSheathing(ActorPlayback& slot, RE::Actor* actor)
         {
-            const auto weapon = player->AsActorState()->GetWeaponState();
-            if (weapon == RE::WEAPON_STATE::kSheathed) {
-                if (!playback->Direct()) ResetGraph(player);
-                playback->phase = Phase::Preparing;
-                playback->elapsed = 0.0;
-                PublishCommandResult("Preparing " + playback->name + "...");
-                PublishStatus();
-            } else if (weapon == RE::WEAPON_STATE::kDrawn && !playback->stance_requested) {
-                player->DrawWeaponMagicHands(false);
+            auto& playback = slot.playing;
+            if (slot.IsPlayer() && !playback->stance_requested && StanceReady(*actor, true)) {
+                actor->DrawWeaponMagicHands(false);
                 playback->stance_requested = true;
             }
-            // WantToDraw/Drawing must finish before requesting sheathing. WantToSheathe/
-            // Sheathing already belong to Skyrim, so neither command nor reset is sent.
+            if (StanceReady(*actor, false)) {
+                if (slot.IsPlayer() && !playback->Direct()) ResetGraph(slot, actor);
+                playback->phase = Phase::Preparing;
+                playback->elapsed = 0.0;
+                ReportPlayback(slot, "Preparing " + playback->name + "...");
+                PublishStatus(slot);
+            }
         }
 
+        // Both solo and paired playback use the same furniture exit and AI package.
         std::expected<bool, const char*> PrepareNpcForPlayback(Playback& playback, RE::Actor& actor, double delta)
         {
             if (actor.IsOnMount() || actor.AsActorState()->IsSwimming()) {
@@ -1051,7 +1078,8 @@ namespace SkyEmote
             if (!playback) {
                 return;
             }
-            auto* actor = RE::PlayerCharacter::GetSingleton();
+            const auto resolved = slot.Resolve();
+            auto* actor = resolved.get();
             if (!OwnsGraph(slot, actor)) {
                 // Never send old cleanup events into a newly loaded save or rebuilt model.
                 ForgetPlayback(slot);
@@ -1180,28 +1208,28 @@ namespace SkyEmote
             }
             if (playback->phase == Phase::WaitingForWeapon) {
                 if (playback->elapsed >= 4.0) {
-                    ForgetPlayback();
-                    PublishCommandResult("Weapon transition did not finish. Emote cancelled.", true);
-                } else PrepareAfterSheathing(actor);
+                    ForgetPlayback(slot);
+                    PublishCommandResult(slot, "Weapon transition did not finish. Emote cancelled.", true, feedback);
+                } else PrepareAfterSheathing(slot, actor);
             } else if (playback->phase == Phase::Preparing) {
                 // Keep Stop/Start separation after the weapon has fully sheathed.
                 if (playback->elapsed >= 4.0) {
-                    ForgetPlayback();
-                    PublishCommandResult("The player did not become ready for the emote.", true);
+                    ForgetPlayback(slot);
+                    PublishCommandResult(slot, "The actor did not become ready for the emote.", true, feedback);
                 } else if (playback->elapsed >= 0.6 && state->GetWeaponState() == RE::WEAPON_STATE::kSheathed &&
                            (direct || SubscribeCompletion(slot, actor))) {
                     playback->phase = Phase::Sequence;
                     playback->elapsed = 0.0;
-                    TryStep(actor);
+                    TryStep(slot, actor);
                 }
             } else if (playback->phase == Phase::Sequence) {
                 if (!playback->step_started) {
                     playback->retry_wait += delta;
                     if (playback->elapsed >= 4.0) {
                         const auto event = playback->steps[playback->step_index].event;
-                        RejectAction(actor, event);
+                        RejectAction(slot, actor, event);
                     } else if (playback->retry_wait >= 0.25) {
-                        TryStep(actor);
+                        TryStep(slot, actor);
                     }
                 } else if (playback->elapsed >= playback->steps[playback->step_index].seconds) {
                     const auto& step = playback->steps[playback->step_index];
@@ -1212,18 +1240,18 @@ namespace SkyEmote
                     if (playback->step_index + 1 == playback->steps.size()) {
                         if (playback->direct_loop) {
                             if (!StartDirectPose(*actor, *playback->direct_loop)) {
-                                ForgetPlayback();
-                                PublishCommandResult("The player's skeleton could not start the loop clip.", true);
+                                ForgetPlayback(slot);
+                                PublishCommandResult(slot, "The actor's skeleton could not start the loop clip.", true, feedback);
                                 return;
                             }
                             playback->clip_elapsed = 0.0;
                         }
                         playback->phase = Phase::Playing;
-                        PublishStatus();
+                        PublishStatus(slot);
                     } else {
                         ++playback->step_index;
                         playback->step_started = false;
-                        TryStep(actor);
+                        TryStep(slot, actor);
                     }
                 }
             } else if (finished && playback->options.repeat_interval_seconds == 0.0 && playback->options.state.empty()) {
@@ -1231,23 +1259,24 @@ namespace SkyEmote
                 // Named states survive their gesture's IdleStop, such as returning to reading after a page turn.
                 // Anonymous graph loops end here. Timed repeats expect IdleStop at each cycle.
                 const auto name = playback->name;
-                ForgetPlayback();
-                PublishCommandResult("Finished " + name + ".");
+                ForgetPlayback(slot);
+                PublishCommandResult(slot, "Finished " + name + ".", false, feedback);
             } else if (playback->options.duration_seconds > 0.0 &&
                        playback->elapsed >= playback->options.duration_seconds) {
                 const auto name = playback->name;
                 const bool native_idle = playback->native_idle_started;
-                ForgetPlayback();
+                ForgetPlayback(slot);
                 ResetGraph(slot, actor, native_idle);
-                PublishCommandResult("Finished " + name + ".");
+                PublishCommandResult(slot, "Finished " + name + ".", false, feedback);
             } else if (playback->options.repeat_interval_seconds > 0.0 &&
                        playback->elapsed >= playback->options.repeat_interval_seconds) {
                 // Repeat only authored native one-shots. True graph loops receive one start.
                 // Send at most once per update so a pause/stall cannot produce a catch-up burst.
                 playback->elapsed = 0.0;
-                if (!SendMainEvent(actor)) {
+                ResetGraphRate(slot.view.target);
+                if (!SendMainEvent(slot, actor)) {
                     const auto event = playback->event;
-                    RejectAction(actor, event);
+                    RejectAction(slot, actor, event);
                 }
             }
         }
@@ -1329,9 +1358,9 @@ namespace SkyEmote
         return controls->data.autoMove || movement.x * movement.x + movement.y * movement.y > 0.01F;
     }
 
-    void QueuePlay(std::string event, std::string name, PlaybackOptions options)
+    static bool QueueSoloPlay(std::string event, std::string name, PlaybackOptions options, Feedback feedback, ActorTarget target)
     {
-        const auto request = IssueRequest(PlayerTarget);
+        const auto request = IssueRequest(target);
         SKSE::log::info("Playback request: id={} session={} event={} name={} mode={} state={} setupSteps={} entrySeconds={} durationSeconds={} repeatSeconds={}",
             request, session_id.load(), event, name, options.mode == PlaybackMode::Loop ? "loop" : "once",
             options.state, options.setup.size(), options.entry_seconds, options.duration_seconds, options.repeat_interval_seconds);
@@ -1348,29 +1377,33 @@ namespace SkyEmote
                 return std::isfinite(step.seconds) && step.seconds > 0.0;
             })) {
             LogPlaybackResult("Invalid playback timing.", true);
-            return;
+            return false;
         }
-        QueueTask([event, name, options, request] {
-            if (!CurrentRequest(PlayerTarget, request)) return;
-            auto* player = RE::PlayerCharacter::GetSingleton();
-            if (auto reason = CannotStart(player); !reason.empty()) {
-                PublishCommandResult(std::move(reason), true);
+        return QueueTask([event = std::move(event), name = std::move(name), options = std::move(options), request, feedback, target] {
+            auto* entry = FindSlot(target);
+            if (!entry || !CurrentRequest(target, request)) return;
+            auto& slot = *entry;
+            auto& playback = slot.playing;
+            const auto resolved = slot.Resolve();
+            auto* actor = resolved.get();
+            if (auto reason = CannotStart(actor, !slot.IsPlayer()); !reason.empty()) {
+                PublishCommandResult(slot, std::move(reason), true, feedback);
                 return;
             }
             const bool direct = !options.clip.empty();
             if (direct) {
-                if (auto reason = CannotPlayDirect(*player); !reason.empty()) {
-                    PublishCommandResult(std::move(reason), true);
+                if (auto reason = CannotPlayDirect(*actor, !slot.IsPlayer()); !reason.empty()) {
+                    PublishCommandResult(slot, std::move(reason), true, feedback);
                     return;
                 }
             }
-            const auto same_backend = playback && direct == playback->Direct();
             const auto& animation = direct ? options.clip : event;
-            const auto plan = PlanStateSequence(animation, options, same_backend ? CurrentHeldState(player) : HeldState{});
+            const auto plan = PlanSoloPlayback(slot, actor, event, options);
             SKSE::log::debug("Playback plan: request={} reuse={} preserveFirst={} noOp={} steps={} initialState={}",
                 request, plan.reuse, plan.preserve_first, plan.no_op, plan.steps.size(), plan.initial_state);
             if (plan.no_op) {
-                PublishCommandResult(options.state.empty() ? "That state is not active." : "Keeping the current animation.");
+                PublishCommandResult(slot, options.state.empty() ? "That state is not active." : "Keeping the current animation.",
+                    false, feedback);
                 return;
             }
             std::vector<PoseClip> direct_clips;
@@ -1380,7 +1413,7 @@ namespace SkyEmote
                 for (const auto& step : plan.steps) {
                     auto clip = LoadDirectClip(options.state_scope, step.event);
                     if (!clip) {
-                        PublishCommandResult(std::move(clip.error()), true);
+                        PublishCommandResult(slot, std::move(clip.error()), true, feedback);
                         return;
                     }
                     direct_clips.push_back(std::move(*clip));
@@ -1388,60 +1421,70 @@ namespace SkyEmote
                 if (!options.loop_clip.empty()) {
                     auto clip = LoadDirectClip(options.state_scope, options.loop_clip);
                     if (!clip) {
-                        PublishCommandResult(std::move(clip.error()), true);
+                        PublishCommandResult(slot, std::move(clip.error()), true, feedback);
                         return;
                     }
                     direct_loop.emplace(std::move(*clip));
                 }
             }
-            StopFacePreview(player);
-            const bool native_idle = plan.reuse && OwnsGraph(player) && playback->native_idle_started;
+            if (slot.IsPlayer()) StopFacePreview(actor);
+            const bool native_idle = plan.reuse && OwnsGraph(slot, actor) && playback->native_idle_started;
             // Native idle forms need their special-idle exit before an unrelated replacement.
             // Release them while Drawn too. ResetGraph preserves weapon transitions.
-            if (!plan.reuse && OwnsGraph(player) && !playback->Direct() && playback->phase != Phase::WaitingForWeapon &&
-                (direct || playback->native_idle_started || player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn)) {
-                ResetGraph(player, playback->native_idle_started);
+            if (!plan.reuse && OwnsGraph(slot, actor) && !playback->Direct() &&
+                playback->phase != Phase::PreparingNpc && playback->phase != Phase::WaitingForWeapon &&
+                (slot.IsPlayer() ? direct || playback->native_idle_started ||
+                    actor->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn : playback->graph_started)) {
+                ResetGraph(slot, actor, playback->native_idle_started);
             }
             // Publish one replacement snapshot, without briefly showing an empty state in between.
-            ForgetPlayback(false, plan.reuse);
+            const bool graph_started = plan.reuse && playback && playback->graph_started;
+            ForgetPlayback(slot, false, plan.reuse);
             playback.emplace(Playback{event, name.empty() ? animation : name, options,
-                session_id.load(), request, RE::NiPointer<RE::NiAVObject>(player->Get3D(false))});
+                session_id.load(), request, RE::NiPointer<RE::NiAVObject>(actor->Get3D(false))});
+            playback->feedback = feedback;
             playback->direct_clips = std::move(direct_clips);
             playback->direct_loop = std::move(direct_loop);
             playback->native_idle_started = native_idle;
             playback->steps = plan.steps;
             playback->state = plan.initial_state;
-            RegisterPlayback(player_slot, *player);
+            playback->graph_started = graph_started;
+            RegisterPlayback(slot, *actor);
             if (plan.reuse) {
                 // Preserve the accepted entry's clock and graph state. Never reset or resend it.
                 playback->phase = Phase::Sequence;
                 playback->step_started = plan.preserve_first;
                 playback->elapsed = plan.first_elapsed;
                 if (!plan.preserve_first) {
-                    TryStep(player);
+                    TryStep(slot, actor);
                 } else {
                     if (direct) {
                         const auto& clip = playback->direct_clips.front();
                         playback->clip_elapsed = plan.first_elapsed;
-                        if (!StartDirectPose(*player, clip) || !UpdateDirectPose(*player, clip, plan.first_elapsed, false)) {
-                            ForgetPlayback();
-                            PublishCommandResult("The player's skeleton could not resume the direct clip.", true);
+                        if (!StartDirectPose(*actor, clip) || !UpdateDirectPose(*actor, clip, plan.first_elapsed, false)) {
+                            ForgetPlayback(slot);
+                            PublishCommandResult(slot, "The actor's skeleton could not resume the direct clip.", true, feedback);
                             return;
                         }
                     }
                     // Apply the replacement's face while reusing the accepted body entry.
-                    if (playback->options.mode == PlaybackMode::Loop) StartPlaybackFace(player);
-                    PublishStatus();
-                    PublishCommandResult("Continuing entry for " + playback->name + "...");
+                    if (playback->options.mode == PlaybackMode::Loop) StartPlaybackFace(slot, actor);
+                    PublishStatus(slot);
+                    ReportPlayback(slot, "Continuing entry for " + playback->name + "...");
                 }
             } else {
-                PublishStatus();
-                if (player->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) {
-                    PublishCommandResult("Preparing emote...");
+                PublishStatus(slot);
+                if (actor->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) {
+                    ReportPlayback(slot, "Preparing emote...");
                 }
-                PrepareAfterSheathing(player);
+                PrepareAfterSheathing(slot, actor);
             }
         });
+    }
+
+    void QueuePlay(std::string event, std::string name, PlaybackOptions options, ActorTarget target)
+    {
+        QueueSoloPlay(std::move(event), std::move(name), std::move(options), Feedback::Menu, target);
     }
 
     bool PairedStanceReady(RE::PlayerCharacter& player, bool draw)
@@ -1453,6 +1496,8 @@ namespace SkyEmote
         double uplink_seconds, RE::Actor& partner, std::shared_ptr<const PoseClip> partner_clip, Pairing::Part kind,
         bool draw, std::optional<float> plane_z)
     {
+        auto& slot = player_slot;
+        auto& playback = slot.playing;
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!ready.load() || playback || !CannotStart(player).empty() || !CannotPlayDirect(*player).empty() ||
             !PairedStanceReady(*player, draw)) return false;
@@ -1467,17 +1512,17 @@ namespace SkyEmote
         playback->steps.push_back({playback->options.clip, 0.0, {}});
         playback->direct_clips.push_back(std::move(clip));
         playback->phase = Phase::Sequence;
-        RegisterPlayback(player_slot, *player);
-        TryStep(player);
+        playback->paired_start = start;
+        RegisterPlayback(slot, *player);
+        TryStep(slot, player);
         if (!playback) return false;
         const auto time = Pairing::PlaybackTime(std::chrono::duration<double>(Clock::now() - start).count(), uplink_seconds);
         if (!UpdateDirectPose(*player, playback->direct_clips.front(), time.sample, loop, plane_z)) {
-            ForgetPlayback();
-            PublishCommandResult("The player's skeleton could not start the paired clip.", true);
+            ForgetPlayback(slot);
+            PublishCommandResult(slot, "The player's skeleton could not start the paired clip.", true);
             return false;
         }
         playback->clip_elapsed = time.elapsed;
-        playback->paired_start = start;
         playback->paired_plane_z = plane_z;
         playback->paired_drawn = draw;
         playback->paired_uplink_seconds = uplink_seconds;
@@ -1489,8 +1534,8 @@ namespace SkyEmote
                 if (staged) playback->staged_pair.emplace(StagedPair{player->GetPosition(), kind});
                 UpdatePairedPartnerPose(partner, time.sample, plane_z);
             } else if (staged) {
-                ForgetPlayback();
-                PublishCommandResult("The partner's skeleton could not start the paired clip.", true);
+                ForgetPlayback(slot);
+                PublishCommandResult(slot, "The partner's skeleton could not start the paired clip.", true);
                 return false;
             } else {
                 SKSE::log::info("Paired partner pose unavailable for the peer skeleton.");
