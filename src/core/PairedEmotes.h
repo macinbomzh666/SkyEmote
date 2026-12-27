@@ -45,7 +45,7 @@ namespace SkyEmote
     bool PairedEmotesAvailable();
     bool IsPlayerHubPeer(RE::Actor& actor);
     void PlaceNpcInFrontOfPlayer(RE::Actor& npc, const RE::Actor& player);
-    void DrawPairedEmotes();
+    void DrawPairedEmotes(ActorTarget first, const PlaybackView& actors);
     bool PairInvitePopupVisible();
     bool RoutePairInviteKey(unsigned code);
     void ClearPairInviteKeys();

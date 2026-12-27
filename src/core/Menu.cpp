@@ -513,16 +513,16 @@ namespace SkyEmote
             if (clicked) navigation.SelectPage(id);
         }
 
-        void DrawCatalogue(const ActorPlaybackView& actor, bool search_edited)
+        void DrawCatalogue(const ActorPlaybackView& actor, const PlaybackView& roster, bool search_edited)
         {
             const auto& status = actor.status;
             if (search_edited) navigation.EditSearch(!search.empty());
-            const bool paired_available = actor.target == PlayerTarget && PairedEmotesAvailable();
+            const bool paired_available = PairedEmotesAvailable();
             if (!paired_available && navigation.page == "@playerhub") navigation.SelectPage("@favorites");
             if (ImGui::BeginTabBar("Packs", ImGuiTabBarFlags_FittingPolicyScroll)) {
                 DrawBrowseTab("Settings###settings", "@settings", ImGuiTabItemFlags_Leading);
                 DrawBrowseTab("Favorites###favorites", "@favorites");
-                if (paired_available) DrawBrowseTab("PlayerHub###playerhub", "@playerhub");
+                if (paired_available) DrawBrowseTab("Paired###playerhub", "@playerhub");
                 // Vanilla precedes addons, which retain the loader's filename order.
                 std::vector<const Pack*> ordered;
                 for (const auto& pack : GetPacks().packs) {
@@ -580,7 +580,7 @@ namespace SkyEmote
                 else if (GetPacks().packs.empty()) ImGui::TextUnformatted("No valid packs loaded. See SkyEmote.log.");
                 if (search_active) DrawSearch(status);
                 else if (favorites_active) DrawFavorites(status);
-                else if (paired_active) DrawPairedEmotes();
+                else if (paired_active) DrawPairedEmotes(actor.target, roster);
                 else if (selected_pack && selected_category) {
                     const auto groups = CollectMenuGroups(*selected_pack, *selected_category, {}, status, selected_variants);
                     if (groups.empty()) ImGui::TextUnformatted("No emotes in this category.");
@@ -788,7 +788,7 @@ namespace SkyEmote
                 folded_search = FoldMenuSearch(search);
                 search_dirty = true;
             }
-            DrawCatalogue(actor, search_edited);
+            DrawCatalogue(actor, *roster, search_edited);
             ImGui::Separator();
             DrawFooter(actor.result);
             if (binding_favorite && IsCapturingFavoriteKey()) {

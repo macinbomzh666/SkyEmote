@@ -12,17 +12,18 @@ SkyEmote, Settings shows the configured Risa launcher key.
 ## Actors
 
 Choose an **Actor** above the catalogue. The player is selected by default,
-followed by nearby humanoid NPCs with loaded models. The list uses Skyrim's `ActorTypeNPC` keyword for local NPCs. This includes
+followed by nearby humanoid NPCs with loaded models. Both **Actor** and
+**Partner** use Skyrim's `ActorTypeNPC` keyword for local NPCs. This includes
 adults and children. Custom races need the same keyword to appear.
 An asterisk marks an actor currently playing a SkyEmote animation. The state
 row and status message show the selected actor's playback.
 
 Play an emote, then switch actors to start another one. **Stop animation**
 stops the selected actor. **Stop all animations** ends SkyEmote's playback
-across all actors.
+across all actors. For a local pair, stopping either actor ends both roles.
 The gameplay Stop key, gesture wheel and Quick Emote still target the player.
 
-For solo emotes, SkyEmote asks NPCs to leave any chair,
+For solo and local paired emotes, SkyEmote asks NPCs to leave any chair,
 bed or workstation they are using, then temporarily pauses their normal
 AI routine. While SkyEmote holds the NPC, it suppresses ambient greetings,
 conversations and new furniture use. Direct clips also keep the requested
@@ -33,7 +34,7 @@ SkyEmote releases its temporary package before Skyrim writes a save and can
 resume it in the current session. Loading a save ends all SkyEmote playback.
 Stop, completion and interruption also return the NPC to their normal routine.
 
-During a solo emote, SkyEmote holds the NPC's horizontal
+During a solo emote or local pair, SkyEmote holds the NPC's horizontal
 position and facing. Solo emotes authored with `allow_movement` can still move.
 
 SkyEmote yields to combat, scripted scenes, player dialogue, forced
@@ -41,17 +42,38 @@ displacement and model changes. Direct clips need a compatible skeleton. Graph-d
 the event in the selected NPC's behavior graph. Some packs register their
 events only for the player.
 
-## PlayerHub paired emotes
+## Paired emotes
 
-PlayerHub is optional for solo emotes. With PlayerHub installed, SkyEmote
-opens a pose window for accepted animations, including schema v1 and v2
-packs such as GSPoses, and releases it when the animation ends or stops.
-If PlayerHub is absent or cannot open a window, playback continues locally.
+Choose the first actor in **Actor**, then open **Paired** and choose a
+**Partner**. Nearby NPCs have an **(NPC)** suffix. For two local actors,
+choose a paired emote and the first actor's part, then select **Play paired
+emote**. When your character takes either role, SkyEmote moves the NPC into
+position beside you. For two NPCs, SkyEmote places the formation in front of
+your character and orients it to your heading. Both roles keep the emote's
+authored positions and relative facing. SkyEmote uses the nearby floor height
+when available. Local pairs work without PlayerHub and play at their authored speed.
+
+During a local pair, SkyEmote temporarily disables character collisions for both
+dancers. Other characters may walk through them. When you take either role,
+SkyEmote also toggles Skyrim's player collision setting in memory. Small physics
+shifts are compensated visually. Moving your character deliberately still ends
+your own dance. SkyEmote restores the collision settings it changed when
+playback ends and before saving.
+
+### PlayerHub invitations
+
+With PlayerHub installed, the **Partner** list offers nearby online players
+only while your own character is selected in **Actor**. Choose one and
+select **Send invite**. Selecting an NPC offers your character and other
+nearby NPCs as local partners.
+SkyEmote opens a pose window for accepted player solo animations, including
+schema v1 and v2 packs such as GSPoses, and releases it when playback ends.
+If PlayerHub is absent or cannot open a window, solo playback continues locally.
 
 Both players need updated SkyEmote builds for paired invitations. The signal
 uses PlayerHub’s skeleton stream. Helmets can stay on, and the signal leaves
 the actor’s facial expression alone. **Show paired invitation popups** is on
-by default in the **PlayerHub** tab. Press **Y** or **N** during gameplay,
+by default in the **Paired** tab. Press **Y** or **N** during gameplay,
 or use the reply buttons at the top of any SkyEmote tab. If you kept an
 older INI with `PairInvitePopups=0`, turn the option on to use Y/N.
 
@@ -66,7 +88,7 @@ half the local round-trip time so it reaches the server near the intended
 point in the animation. With a 70 ms ping, the lead is 35 ms. SkyEmote also
 redraws the nearby partner at the same point in the animation locally.
 
-In the **PlayerHub** tab, automatic ping uses PlayerHub’s own reading when
+In the **Paired** tab, automatic ping uses PlayerHub’s own reading when
 SkyEmote recognizes the loaded DLL. If the reading is missing, SkyEmote
 can estimate ping by timing a TCP connection to the selected gateway or
 custom server. It checks for an existing game connection to that address
@@ -91,7 +113,7 @@ UDP port 123. Each round queries Google (`time.google.com`), Cloudflare
 (`time.cloudflare.com`) and Tencent (`ntp.tencent.com`) in that order.
 SkyEmote uses the fastest reading confirmed by another reply from the
 same service. It adjusts future paired starts without changing Windows time.
-The **PlayerHub** tab shows the clock status below the ping.
+The **Paired** tab shows the clock status below the ping.
 Checks repeat about every 15 minutes. Without a fresh estimate SkyEmote
 silently uses the PC clock. SkyEmote 1.6.1 can still invite and accept
 in either direction and uses its own PC clock.
@@ -106,11 +128,11 @@ For troubleshooting, compare the matching `invite` numbers under
 ### Paired packs
 
 When more than one pack is available, choose **Paired pack** in the
-**PlayerHub** tab, then **Paired emote** and **Inviter’s part**. The
+**Paired** tab, then **Paired emote** and **Actor’s part**. The
 **PlayerHub** pack contains the original paired emotes, dances and finishers.
 Use a broad, flat area for traveling steps and lifts.
 
-Both partners need SkyEmote 1.6 or newer and the invited dance in the same
+For online invitations, both players need SkyEmote 1.6 or newer and the same
 [paired dance pack](paired-packs.md). Each player uses their local copy of the
 dance, so different revisions can appear out of sync. An absent or invalid
 dance produces an unavailable message. Original pairs retain deprecated
@@ -120,7 +142,7 @@ and ignores invitations for added dances.
 ## Vanilla paired actions
 
 Choose a nearby player and select Feed or one of the four finishers in
-the **PlayerHub** tab. Pick the inviter’s part and send the invite. The other
+the **Paired** tab. Pick the inviter’s part and send the invite. The other
 player sees the activity and their part, then chooses **Yes** or **No**.
 Stand on level ground and hold position after accepting. Move or use
 **Stop animation** to interrupt the action.

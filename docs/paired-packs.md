@@ -1,7 +1,8 @@
 # Paired dance packs
 
-SkyEmote 1.6 loads paired dances from UTF-8 JSON files in
-`Data/SKSE/Plugins/SkyEmote/PairedPacks/` at startup when PlayerHub is present.
+SkyEmote loads paired dances from UTF-8 JSON files in
+`Data/SKSE/Plugins/SkyEmote/PairedPacks/` at startup. Local pairs work
+without PlayerHub. Remote invitations use PlayerHub.
 Each file defines one pack. Adding dances requires no DLL rebuild or
 behavior generation. SkyEmote plays two SEP1 clips for each dance, one per role.
 

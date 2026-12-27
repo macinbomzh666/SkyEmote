@@ -1060,7 +1060,6 @@ namespace SkyEmote
 
     void LoadPairedClips(const std::filesystem::path& data, std::vector<PackError>& errors)
     {
-        if (!PlayerHubAPI::Get()) return;
         playerhub_ini = data / L"SKSE/Plugins/PlayerHub.ini";
         paired = LoadPairedPacks(data, errors);
         SKSE::log::info("Loaded {} paired emotes", paired.entries.size());
@@ -1084,7 +1083,7 @@ namespace SkyEmote
     bool PairedEmotesAvailable()
     {
         return ready.load() && !paired.entries.empty() &&
-            DirectPoseAvailable() && PlayerHubAPI::Get();
+            DirectPoseAvailable();
     }
 
     bool IsPlayerHubPeer(RE::Actor& actor)
@@ -1124,50 +1123,89 @@ namespace SkyEmote
         });
     }
 
-    void DrawPairedEmotes()
+    void DrawPairedEmotes(ActorTarget first, const PlaybackView& actors)
     {
-        static std::uint32_t peer{};
+        struct PartnerChoice
+        {
+            ActorTarget target;
+            std::string label;
+            bool remote = false;
+        };
+        static std::optional<PartnerChoice> partner;
+        static ActorTarget previous = PlayerTarget;
+        static std::uint64_t previous_session{};
         static Clip clip = Clip::Flamenco;
         static int role = 0;
         const auto snapshot = view.load();
-        const auto selected = std::ranges::find(snapshot->peers, peer, &Peer::ID);
+        const bool remote_available = first == PlayerTarget && PlayerHubAPI::Get();
         if (paired.entries.empty()) return;
         if (!paired.clips.contains(clip)) clip = paired.entries.front().code;
-        auto popups = PairInvitePopupsEnabled();
-        if (ImGui::Checkbox("Show paired invitation popups", &popups)) SetMenuPairInvitePopups(popups);
-        ping_visible.store(true);
-        const auto sample = AutomaticPing();
-        auto ping = sample.Setting(PairRoundTripMs());
-        bool automatic = ping == AutomaticPairRoundTripMs;
-        if (ImGui::Checkbox("Read PlayerHub ping automatically", &automatic)) {
-            if (automatic) RetryPlayerHubPing();
-            ping = automatic ? AutomaticPairRoundTripMs : sample.CompensationMs();
-            SetMenuPairRoundTripMs(ping);
-            SaveInputSettings();
+        if (std::exchange(previous, first) != first || previous_session != actors.session) {
+            partner.reset();
+            previous_session = actors.session;
         }
-        if (automatic) {
-            switch (sample.source) {
-            case PingSource::PlayerHub: ImGui::Text("PlayerHub ping: %d ms", sample.milliseconds); break;
-            case PingSource::Gateway: ImGui::Text("Estimated gateway ping: %d ms", sample.milliseconds); break;
-            case PingSource::Pending:
-            case PingSource::Failed: ImGui::TextUnformatted("Measuring ping..."); break;
-            case PingSource::Offline: ImGui::TextUnformatted("PlayerHub disconnected"); break;
-            }
-        } else {
-            if (ImGui::SliderInt("PlayerHub ping", &ping, 0, MaxPairRoundTripMs, "%d ms", ImGuiSliderFlags_AlwaysClamp))
+        std::vector<PartnerChoice> choices;
+        if (first != PlayerTarget) {
+            auto label = actors.player.name.empty() ? std::string("Player") : actors.player.name + " (Player)";
+            if (actors.player.playing) label += " *";
+            choices.push_back({PlayerTarget, std::move(label)});
+        }
+        for (const auto& actor : actors.npcs) {
+            if (actor.target == first) continue;
+            choices.push_back({actor.target, actor.name + (actor.playing ? " (NPC) *" : " (NPC)")});
+        }
+        if (remote_available) {
+            for (const auto& peer : snapshot->peers) choices.push_back({peer.ID(), peer.name, true});
+        }
+        if (partner) {
+            const auto selected = std::ranges::find_if(choices, [&](const PartnerChoice& item) {
+                return item.target == partner->target && item.remote == partner->remote;
+            });
+            if (selected == choices.end()) partner.reset();
+            else partner = *selected;
+        }
+        if (remote_available) {
+            auto popups = PairInvitePopupsEnabled();
+            if (ImGui::Checkbox("Show paired invitation popups", &popups)) SetMenuPairInvitePopups(popups);
+            ping_visible.store(true);
+            const auto sample = AutomaticPing();
+            auto ping = sample.Setting(PairRoundTripMs());
+            bool automatic = ping == AutomaticPairRoundTripMs;
+            if (ImGui::Checkbox("Read PlayerHub ping automatically", &automatic)) {
+                if (automatic) RetryPlayerHubPing();
+                ping = automatic ? AutomaticPairRoundTripMs : sample.CompensationMs();
                 SetMenuPairRoundTripMs(ping);
-            if (ImGui::IsItemDeactivatedAfterEdit()) SaveInputSettings();
+                SaveInputSettings();
+            }
+            if (automatic) {
+                switch (sample.source) {
+                case PingSource::PlayerHub: ImGui::Text("PlayerHub ping: %d ms", sample.milliseconds); break;
+                case PingSource::Gateway: ImGui::Text("Estimated gateway ping: %d ms", sample.milliseconds); break;
+                case PingSource::Pending:
+                case PingSource::Failed: ImGui::TextUnformatted("Measuring ping..."); break;
+                case PingSource::Offline: ImGui::TextUnformatted("PlayerHub disconnected"); break;
+                }
+            } else {
+                if (ImGui::SliderInt("PlayerHub ping", &ping, 0, MaxPairRoundTripMs, "%d ms", ImGuiSliderFlags_AlwaysClamp))
+                    SetMenuPairRoundTripMs(ping);
+                if (ImGui::IsItemDeactivatedAfterEdit()) SaveInputSettings();
+            }
+            if (const auto offset = snapshot->clock_offset_ms) {
+                if (std::abs(*offset) < 10) ImGui::TextUnformatted("Your clock is in sync.");
+                else ImGui::TextWrapped("Paired timing adjusts for your clock being %d ms %s.",
+                    std::abs(*offset), *offset < 0 ? "ahead" : "behind");
+            }
         }
-        if (const auto offset = snapshot->clock_offset_ms) {
-            if (std::abs(*offset) < 10) ImGui::TextUnformatted("Your clock is in sync.");
-            else ImGui::TextWrapped("Paired timing adjusts for your clock being %d ms %s.",
-                std::abs(*offset), *offset < 0 ? "ahead" : "behind");
-        }
-        ImGui::BeginDisabled(snapshot->busy);
-        if (ImGui::BeginCombo("Nearby peer", selected == snapshot->peers.end() ? "Select a peer" : selected->name.c_str())) {
-            for (const auto& entry : snapshot->peers) {
-                ImGui::PushID(static_cast<int>(entry.ID()));
-                if (ImGui::Selectable(entry.name.c_str(), entry.ID() == peer)) peer = entry.ID();
+        if (ImGui::BeginCombo("Partner", partner ? partner->label.c_str() : "Select a partner")) {
+            for (const auto& entry : choices) {
+                ImGui::PushID(entry.remote ? "remote" : "local");
+                ImGui::PushID(static_cast<int>(entry.target));
+                // Actor names are display text. Keep the ImGui ID scoped to the handle.
+                auto label = entry.label;
+                for (std::size_t at = 0; (at = label.find("##", at)) != std::string::npos; at += 2) label.insert(at + 1, " ");
+                const bool selected = partner && partner->target == entry.target && partner->remote == entry.remote;
+                if (ImGui::Selectable((label + "###partner").c_str(), selected)) partner = entry;
+                ImGui::PopID();
                 ImGui::PopID();
             }
             ImGui::EndCombo();
@@ -1211,18 +1249,24 @@ namespace SkyEmote
         if (!candidate.other.empty()) {
             auto roles = PartNames(candidate);
             if (candidate.alternate_leads) std::swap(roles[0], roles[1]);
-            ImGui::Combo("Inviter's part", &role, roles.data(), static_cast<int>(roles.size()));
+            ImGui::Combo("Actor's part", &role, roles.data(), static_cast<int>(roles.size()));
         }
-        ImGui::BeginDisabled(selected == snapshot->peers.end());
-        if (ImGui::Button("Send invite")) QueueCommand([handle = peer, choice = clip, alternate = !candidate.other.empty() && ((role == 1) != candidate.alternate_leads)] {
-            Begin(handle, choice, alternate);
-        });
+        const bool remote = partner && partner->remote;
+        const bool can_play = partner && (!remote || (remote_available && !snapshot->busy));
+        ImGui::BeginDisabled(!can_play);
+        if (ImGui::Button(remote ? "Send invite" : "Play paired emote") && can_play) {
+            const auto alternate = !candidate.other.empty() && ((role == 1) != candidate.alternate_leads);
+            if (remote) QueueCommand([handle = partner->target, choice = clip, alternate] { Begin(handle, choice, alternate); });
+            else QueueLocalPairCommand(first, partner->target,
+                [first, second = partner->target, choice = clip, alternate](std::uint64_t request) {
+                    BeginLocalPair(first, second, choice, alternate, request);
+                });
+        }
         ImGui::EndDisabled();
-        ImGui::EndDisabled();
-        if (snapshot->busy && !snapshot->invitation && ImGui::Button("Cancel")) QueueCommand([] {
+        if (remote_available && snapshot->busy && !snapshot->invitation && ImGui::Button("Cancel")) QueueCommand([] {
             if (exchange) Finish(RE::PlayerCharacter::GetSingleton(), "Canceled.");
         });
-        if (!snapshot->invitation && !snapshot->status.empty()) ImGui::TextWrapped("%s", snapshot->status.c_str());
+        if (remote_available && !snapshot->invitation && !snapshot->status.empty()) ImGui::TextWrapped("%s", snapshot->status.c_str());
     }
 
     void DrawMenuPairInvite()
