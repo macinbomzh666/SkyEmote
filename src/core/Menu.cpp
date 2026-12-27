@@ -16,6 +16,7 @@
 #include <atomic>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 #include <format>
 
@@ -25,6 +26,8 @@ namespace SkyEmote
     {
         // Explicit navigation can show results without selecting any browsing tab.
         MenuNavigation navigation;
+        // In-menu actions capture the selection. The wheel and Quick Emote still target the player.
+        std::atomic<ActorTarget> selected_actor{PlayerTarget};
         // Loaded before the menu can open. After startup only the render thread edits favorites.
         Favorites favorites;
         std::set<EmoteKey> favorite_keys;
@@ -108,10 +111,10 @@ namespace SkyEmote
             return clicked;
         }
 
-        void QueueEmote(const Emote& emote)
+        void QueueEmote(const Emote& emote, ActorTarget target = PlayerTarget)
         {
-            if (emote.action == EmoteAction::Stop) QueueStop();
-            else QueuePlay(emote.event, emote.name, emote.playback);
+            if (emote.action == EmoteAction::Stop) QueueStop(target);
+            else QueuePlay(emote.event, emote.name, emote.playback, target);
         }
 
         float FavoriteHotkeyWidth(const EmoteKey& key)
@@ -201,7 +204,7 @@ namespace SkyEmote
             const auto label = favorite || show_source ? chosen->name + " (" + pack.name + " -> " + category.name + ")" : variant_label(*chosen);
             if (PlayButton(label, button_width)) {
                 hotkey_notice.clear();
-                QueueEmote(*chosen);
+                QueueEmote(*chosen, selected_actor.load());
             }
             DrawEmoteTooltip(*chosen, label);
             ImGui::SameLine();
@@ -219,7 +222,7 @@ namespace SkyEmote
                             selected_variants[family_key] = item->id;
                             search_dirty = true;
                             hotkey_notice.clear();
-                            QueueEmote(*item);
+                            QueueEmote(*item, selected_actor.load());
                             ImGui::CloseCurrentPopup();
                         }
                         DrawEmoteTooltip(*item, variant_name);
@@ -476,7 +479,7 @@ namespace SkyEmote
         {
             const auto& status = actor.status;
             if (search_edited) navigation.EditSearch(!search.empty());
-            const bool paired_available = PairedEmotesAvailable();
+            const bool paired_available = actor.target == PlayerTarget && PairedEmotesAvailable();
             if (!paired_available && navigation.page == "@playerhub") navigation.SelectPage("@favorites");
             if (ImGui::BeginTabBar("Packs", ImGuiTabBarFlags_FittingPolicyScroll)) {
                 DrawBrowseTab("Settings###settings", "@settings", ImGuiTabItemFlags_Leading);
@@ -566,6 +569,66 @@ namespace SkyEmote
                 }
             }
             return status.state;
+        }
+
+        const ActorPlaybackView& DrawActorSelector(const PlaybackView& roster)
+        {
+            static std::uint64_t previous_session{};
+            if (std::exchange(previous_session, roster.session) != roster.session) selected_actor.store(PlayerTarget);
+            const auto target = selected_actor.load();
+            const auto selected = std::ranges::find(roster.npcs, target, &ActorPlaybackView::target);
+            const auto* actor = selected == roster.npcs.end() ? &roster.player : &*selected;
+            selected_actor.store(actor->target);
+            const auto label = [](const ActorPlaybackView& entry) {
+                const bool local = entry.target == PlayerTarget;
+                auto text = entry.name.empty() ? (local ? std::string("Player") : std::string("Unnamed NPC")) :
+                    DisplayLabel(entry.name) + (local ? " (Player)" : "");
+                if (entry.playing) text += " *";
+                return text;
+            };
+            ImGui::SetNextItemWidth(std::max(1.0F,
+                std::min(360.0F * ImGui::GetStyle().FontScaleMain,
+                    ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Actor").x - ImGui::GetStyle().ItemInnerSpacing.x)));
+            if (ImGui::BeginCombo("Actor", label(*actor).c_str())) {
+                const auto draw = [&](const ActorPlaybackView& entry) {
+                    ImGui::PushID(static_cast<int>(entry.target));
+                    if (ImGui::Selectable((label(entry) + "###actor").c_str(), actor->target == entry.target)) actor = &entry;
+                    ImGui::PopID();
+                };
+                draw(roster.player);
+                for (const auto& entry : roster.npcs) draw(entry);
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Choose which actor to control. * marks an actor playing a SkyEmote animation.");
+            selected_actor.store(actor->target);
+            return *actor;
+        }
+
+        void DrawPlaybackControls(const ActorPlaybackView& actor)
+        {
+            const auto& style = ImGui::GetStyle();
+            const float spacing = style.ItemSpacing.x;
+            const float height = ImGui::GetFrameHeight() * 1.25F;
+            const float available = ImGui::GetContentRegionAvail().x;
+            const auto button_width = [&](const char* text) {
+                return ImGui::CalcTextSize(text).x + style.FramePadding.x * 4.0F;
+            };
+            const float stop = button_width("Stop animation");
+            const float all = button_width("Stop all animations");
+            const float state_width = available - stop - all - spacing * 2.0F;
+            const bool inline_state = state_width >= ImGui::CalcTextSize("State: Playing").x;
+            const auto label = "State: " + DisplayState(actor.status) +
+                (actor.status.transitioning ? " (transitioning)" : "");
+            ImGui::InvisibleButton("##state", ImVec2(inline_state ? state_width : std::max(1.0F, available), height));
+            DrawItemLabel(label);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
+
+            if (inline_state) ImGui::SameLine();
+            if (ImGui::Button("Stop animation", ImVec2(stop, height))) QueueStop(actor.target);
+            const bool both_stops_fit = stop + spacing + all <= available;
+            if (both_stops_fit) ImGui::SameLine();
+            if (ImGui::Button("Stop all animations", ImVec2(all, height))) QueueStopAll(actor.target);
+            ImGui::SetItemTooltip("Stop SkyEmote playback for all actors.");
         }
 
         void DrawFooter(const CommandResult& result)
@@ -658,7 +721,7 @@ namespace SkyEmote
             return true;
         }
         hotkey_notice.clear();
-        QueueEmote(*found.emote);
+        QueueEmote(*found.emote, selected_actor.load());
         CloseMenu();
         return true;
     }
@@ -678,19 +741,8 @@ namespace SkyEmote
         if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
             DrawMenuPairInvite();
             const auto roster = GetPlaybackView();
-            const auto& actor = roster->player;
-            const auto label = "State: " + DisplayState(actor.status) +
-                (actor.status.transitioning ? " (transitioning)" : "");
-            const auto stop_width = std::max(100.0F * scale, ImGui::CalcTextSize("Stop animation").x + ImGui::GetStyle().FramePadding.x * 4.0F);
-            const auto stop_height = ImGui::GetFrameHeight() * 1.25F;
-            const auto state_width = ImGui::GetContentRegionAvail().x - stop_width - ImGui::GetStyle().ItemSpacing.x;
-            ImGui::InvisibleButton("##state", ImVec2(std::max(1.0F, state_width), stop_height));
-            DrawItemLabel(label);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", label.c_str());
-            ImGui::SameLine();
-            if (ImGui::Button("Stop animation", ImVec2(stop_width, stop_height))) {
-                QueueStop();
-            }
+            const auto& actor = DrawActorSelector(*roster);
+            DrawPlaybackControls(actor);
             ImGui::Separator();
             ImGui::SetNextItemWidth(-1.0F);
             const bool search_edited = ImGui::InputTextWithHint("##search", "Search emotes across all packs", &search);

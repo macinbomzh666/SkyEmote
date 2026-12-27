@@ -5,6 +5,8 @@ animation packs. Press `[` during gameplay or select SkyEmote from Risa’s
 All In One Menu when it manages the shortcut. Hold `]` to open the favorites
 wheel. Point to an emote, scroll to change pages and release to play.
 
+Use **Actor** to choose your character or a nearby humanoid NPC.
+
 Direct pose packs support Skyrim 1.5.97, 1.6.1170, and 1.7.104.
 GOG 1.6.1179 support is experimental. These packs play
 locally without a behavior patch. Solo playback works without PlayerHub.

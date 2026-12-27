@@ -547,6 +547,42 @@ namespace SkyEmote
             return true;
         }
 
+        void ScanActors()
+        {
+            if (!IsMenuOpen()) return;
+            const auto now = Clock::now();
+            if (now < next_actor_scan) return;
+            next_actor_scan = now + std::chrono::milliseconds(400);
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            for (auto& [target, slot] : npc_slots) slot.nearby = false;
+            if (player) {
+                if (const auto* name = player->GetDisplayFullName()) player_slot.view.name = name;
+                if (auto* tes = RE::TES::GetSingleton()) {
+                    tes->ForEachReferenceInRange(player, npc_range, [&](RE::TESObjectREFR* reference) {
+                        auto* actor = reference ? reference->As<RE::Actor>() : nullptr;
+                        if (!actor || !IsNearbyNpc(*actor, *player)) return RE::BSContainer::ForEachResult::kContinue;
+                        const auto handle = actor->GetHandle();
+                        if (handle) {
+                            auto& slot = npc_slots[handle.native_handle()];
+                            slot.actor = handle;
+                            slot.view.target = handle.native_handle();
+                            const auto* name = actor->GetDisplayFullName();
+                            slot.view.name = name && *name ? name : "Unnamed NPC";
+                            slot.nearby = true;
+                        }
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    });
+                }
+            }
+            const std::lock_guard lock(request_mutex);
+            std::erase_if(npc_slots, [](const auto& entry) {
+                if (entry.second.nearby || entry.second.playing) return false;
+                requests.Retire(entry.first);
+                return true;
+            });
+            view_dirty = true;
+        }
+
         std::string CannotStart(RE::Actor* actor, bool allow_midair = false)
         {
             if (!actor || !actor->Is3DLoaded() || actor->IsDead()) {
@@ -1727,6 +1763,7 @@ namespace SkyEmote
             if (ready.load()) {
                 TickPlayback(player_slot);
                 for (auto& [target, slot] : npc_slots) TickPlayback(slot);
+                ScanActors();
             }
             PublishView();
             update_pending.store(false);

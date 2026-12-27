@@ -9,6 +9,38 @@ Stop, favorite bindings and invitation replies are unchanged. The menu key
 also works when Risa is absent or registration fails. While Risa manages
 SkyEmote, Settings shows the configured Risa launcher key.
 
+## Actors
+
+Choose an **Actor** above the catalogue. The player is selected by default,
+followed by nearby humanoid NPCs with loaded models. The list uses Skyrim's `ActorTypeNPC` keyword for local NPCs. This includes
+adults and children. Custom races need the same keyword to appear.
+An asterisk marks an actor currently playing a SkyEmote animation. The state
+row and status message show the selected actor's playback.
+
+Play an emote, then switch actors to start another one. **Stop animation**
+stops the selected actor. **Stop all animations** ends SkyEmote's playback
+across all actors.
+The gameplay Stop key, gesture wheel and Quick Emote still target the player.
+
+For solo emotes, SkyEmote asks NPCs to leave any chair,
+bed or workstation they are using, then temporarily pauses their normal
+AI routine. While SkyEmote holds the NPC, it suppresses ambient greetings,
+conversations and new furniture use. Direct clips also keep the requested
+weapon stance. A short weapon transition can finish while the pose continues.
+The NPC's animation graph stays active. For a solo emote,
+SkyEmote places the NPC in front of your character, facing your direction.
+SkyEmote releases its temporary package before Skyrim writes a save and can
+resume it in the current session. Loading a save ends all SkyEmote playback.
+Stop, completion and interruption also return the NPC to their normal routine.
+
+During a solo emote, SkyEmote holds the NPC's horizontal
+position and facing. Solo emotes authored with `allow_movement` can still move.
+
+SkyEmote yields to combat, scripted scenes, player dialogue, forced
+displacement and model changes. Direct clips need a compatible skeleton. Graph-driven emotes need
+the event in the selected NPC's behavior graph. Some packs register their
+events only for the player.
+
 ## PlayerHub paired emotes
 
 PlayerHub is optional for solo emotes. With PlayerHub installed, SkyEmote
