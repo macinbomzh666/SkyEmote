@@ -1097,11 +1097,9 @@ namespace SkyEmote
             // tfc 1 freezes the actor without necessarily opening a paused menu.
             // Keep the current phase and refresh previous_tick so resuming cannot
             // expire an emote or skip its entry while the engine is frozen.
-            auto* ui = RE::UI::GetSingleton();
-            const auto* main = RE::Main::GetSingleton();
             const auto* camera = RE::PlayerCamera::GetSingleton();
             const bool free_camera = camera && camera->IsInFreeCameraMode();
-            const bool paused = (ui && ui->GameIsPaused()) || (main && main->GetRuntimeData().freezeTime);
+            const bool paused = PlaybackPaused();
             if (playback->free_camera != free_camera || playback->clock_paused != paused) {
                 SKSE::log::debug("Playback camera/clock: request={} freeCamera={} paused={}",
                     playback->request, free_camera, paused);
@@ -1109,7 +1107,7 @@ namespace SkyEmote
                 playback->clock_paused = paused;
             }
             const bool direct = playback->Direct();
-            if (paused || (direct && GetPoseEditorState() != PoseEditorState::Closed)) {
+            if (paused || (direct && slot.IsPlayer() && GetPoseEditorState() != PoseEditorState::Closed)) {
                 if (playback->staged_pair) InterruptSlot(slot, actor);
                 return;
             }
@@ -1125,7 +1123,7 @@ namespace SkyEmote
             // The active graph's Speed can miss first-person movement. Gameplay input
             // also catches held keys, a controller stick and auto-move in either view.
             // Authored walking emotes may move themselves, but user movement still cancels.
-            if (PlayerMovementRequested()) {
+            if (slot.IsPlayer() && PlayerMovementRequested()) {
                 InterruptSlot(slot, actor);
                 return;
             }
@@ -1137,15 +1135,27 @@ namespace SkyEmote
             // their own entry. Ready Weapon and attack inputs already interrupt through Input.
             const bool settling_after_alignment = playback->paired_start &&
                 now - *playback->paired_start < std::chrono::milliseconds{350};
-            if (!state || state->IsSwimming() || actor->IsOnMount() || actor->IsInMidair() ||
-                (!free_camera && !playback->options.allow_movement && !settling_after_alignment && speed > 5.0F)) {
+            // A held NPC can still have a pending locomotion request in its graph.
+            // Release the pose if outside movement has actually displaced it.
+            const bool preparing_npc = !slot.IsPlayer() && playback->phase == Phase::Preparing;
+            const bool moved = !preparing_npc && (playback->movement_owner ?
+                (actor->GetPosition() - playback->anchor).SqrLength() > 24.0F * 24.0F :
+                (!slot.IsPlayer() || !free_camera) && !playback->options.allow_movement &&
+                    !settling_after_alignment && speed > 5.0F);
+            if (!state || state->IsSwimming() || actor->IsOnMount() || (slot.IsPlayer() && actor->IsInMidair()) || moved) {
                 InterruptSlot(slot, actor);
                 return;
             }
+            auto animation_delta = delta;
+            const auto rate = AnimationRate(slot);
+            GraphRate graph_rate;
+            auto support = AnimationRateSupport::Available;
             if (direct) {
+                if (playback->paired_start) support = AnimationRateSupport::Paired;
+                else if (rate < 0.0F && !playback->ReverseAllowed()) support = AnimationRateSupport::ForwardOnly;
                 if (actor->IsInCombat() || actor->GetOccupiedFurniture() ||
                     state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal ||
-                    (playback->phase != Phase::WaitingForWeapon &&
+                    (slot.IsPlayer() && playback->phase != Phase::WaitingForWeapon &&
                         !StanceReady(*actor, playback->paired_drawn))) {
                     InterruptSlot(slot, actor);
                     return;
@@ -1157,7 +1167,8 @@ namespace SkyEmote
                     const bool main = playback->step_index + 1 == playback->steps.size();
                     const bool loop = main && playback->options.mode == PlaybackMode::Loop &&
                         (playing || !playback->direct_loop);
-                    auto sample = playback->clip_elapsed + delta;
+                    auto sample = playback->clip_elapsed;
+                    auto direct_rate = 1.0F;
                     if (playback->paired_start) {
                         playback->paired_uplink_seconds = Pairing::AdjustLead(
                             playback->paired_uplink_seconds, PairedUplinkSeconds(), delta);
@@ -1166,6 +1177,12 @@ namespace SkyEmote
                         playback->clip_elapsed = time.elapsed;
                         sample = time.sample;
                     } else {
+                        direct_rate = playback->ReverseAllowed() ? rate : std::abs(rate);
+                        animation_delta *= std::abs(rate);
+                        // A one-shot with a longer stop timer can hold its final pose.
+                        // Reversing that pose should start moving on this tick.
+                        if (!loop && direct_rate < 0.0F) sample = std::min(sample, static_cast<double>(clip.seconds));
+                        sample += delta * direct_rate;
                         playback->clip_elapsed = sample;
                     }
                     if (!UpdateDirectPose(*actor, clip, sample, loop, playback->paired_plane_z)) {
@@ -1181,15 +1198,30 @@ namespace SkyEmote
                         playback->paired_partner = {};
                     }
                     if (playback->phase == Phase::Playing) {
-                        const auto duration = playback->options.duration_seconds;
-                        if (!loop && playback->clip_elapsed >= (duration > 0.0 ? duration : clip.seconds)) {
+                        if (playback->rate_support != support) {
+                            playback->rate_support = support;
+                            PublishStatus(slot);
+                        }
+                        const auto duration = DirectDuration(*playback, clip);
+                        if (!loop && (direct_rate < 0.0F ? sample <= 0.0 : playback->clip_elapsed >= duration)) {
                             FinishDirectPlayback(slot, *actor, clip.seconds, now);
                         }
                         return;
                     }
                 }
+            } else if (playback->step_started) {
+                graph_rate = UpdateGraphRate(slot.view.target, *actor, playback->steps[playback->step_index].event,
+                    rate, playback->ReverseAllowed(), playback->graph_start_reversed);
+                if (graph_rate.matched) playback->graph_start_reversed = false;
+                if (rate != 1.0F && !graph_rate.matched) support = AnimationRateSupport::NoMatchingClip;
+                else if (rate < 0.0F && !graph_rate.can_reverse) support = AnimationRateSupport::ForwardOnly;
+                animation_delta *= graph_rate.multiplier;
             }
-            playback->elapsed += delta;
+            if (playback->rate_support != support) {
+                playback->rate_support = support;
+                PublishStatus(slot);
+            }
+            playback->elapsed += animation_delta;
 
             bool finished = false;
             if (!direct) {
@@ -1218,6 +1250,7 @@ namespace SkyEmote
                     PublishCommandResult(slot, "The actor did not become ready for the emote.", true, feedback);
                 } else if (playback->elapsed >= 0.6 && state->GetWeaponState() == RE::WEAPON_STATE::kSheathed &&
                            (direct || SubscribeCompletion(slot, actor))) {
+                    if (preparing_npc) playback->anchor = actor->GetPosition();
                     playback->phase = Phase::Sequence;
                     playback->elapsed = 0.0;
                     TryStep(slot, actor);
@@ -1261,19 +1294,23 @@ namespace SkyEmote
                 const auto name = playback->name;
                 ForgetPlayback(slot);
                 PublishCommandResult(slot, "Finished " + name + ".", false, feedback);
-            } else if (playback->options.duration_seconds > 0.0 &&
-                       playback->elapsed >= playback->options.duration_seconds) {
+            } else if (playback->options.repeat_interval_seconds == 0.0 &&
+                       ((graph_rate.finished && playback->options.mode == PlaybackMode::Once) ||
+                       (!graph_rate.reversed && playback->options.duration_seconds > 0.0 &&
+                       playback->elapsed >= playback->options.duration_seconds))) {
                 const auto name = playback->name;
                 const bool native_idle = playback->native_idle_started;
                 ForgetPlayback(slot);
                 ResetGraph(slot, actor, native_idle);
                 PublishCommandResult(slot, "Finished " + name + ".", false, feedback);
             } else if (playback->options.repeat_interval_seconds > 0.0 &&
-                       playback->elapsed >= playback->options.repeat_interval_seconds) {
+                       (graph_rate.finished || (!graph_rate.reversed &&
+                       playback->elapsed >= playback->options.repeat_interval_seconds))) {
                 // Repeat only authored native one-shots. True graph loops receive one start.
                 // Send at most once per update so a pause/stall cannot produce a catch-up burst.
                 playback->elapsed = 0.0;
                 ResetGraphRate(slot.view.target);
+                playback->graph_start_reversed = rate < 0.0F;
                 if (!SendMainEvent(slot, actor)) {
                     const auto event = playback->event;
                     RejectAction(slot, actor, event);
