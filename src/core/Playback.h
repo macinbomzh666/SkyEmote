@@ -3,6 +3,7 @@
 
 #include "Pack.h"
 #include "PairedClips.h"
+#include "ActorTarget.h"
 
 #include <chrono>
 #include <memory>
@@ -27,12 +28,36 @@ namespace SkyEmote
         bool error = false;
     };
 
+    enum class AnimationRateSupport { Available, Paired, ForwardOnly, NoMatchingClip };
+
     struct PlaybackStatus
     {
         std::string state;
         bool transitioning = false;
         // Pack owning the held state. Empty when inactive, so another pack cannot select its exits.
         std::string state_scope;
+        AnimationRateSupport rate_support = AnimationRateSupport::Available;
+    };
+
+    inline constexpr int NormalAnimationRate = 10;
+    inline constexpr int MinAnimationRate = 1;
+    inline constexpr int MaxAnimationRate = 100;
+
+    struct ActorPlaybackView
+    {
+        ActorTarget target = PlayerTarget;
+        std::string name;
+        bool playing = false;
+        int animation_rate = NormalAnimationRate;
+        PlaybackStatus status;
+        CommandResult result;
+    };
+
+    struct PlaybackView
+    {
+        std::uint64_t session{};
+        ActorPlaybackView player;
+        std::vector<ActorPlaybackView> npcs;
     };
 
     void QueuePlay(std::string event, std::string name = {}, PlaybackOptions options = {});
