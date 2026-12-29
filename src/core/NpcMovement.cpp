@@ -140,8 +140,9 @@ namespace SkyEmote
         if (character_vtable) return true;
         const auto& module = REL::Module::get();
         const auto version = module.version();
-        if (version != SKSE::RUNTIME_SSE_1_5_97 && version != SKSE::RUNTIME_SSE_1_6_1170 &&
-            version != SKSE::RUNTIME_SSE_1_6_1179 && version != SKSE::RUNTIME_SSE_1_7_104) return false;
+        if (version != SKSE::RUNTIME_SSE_1_5_97 && version != SKSE::RUNTIME_SSE_1_6_640 &&
+            version != SKSE::RUNTIME_SSE_1_6_1170 && version != SKSE::RUNTIME_SSE_1_6_1179 &&
+            version != SKSE::RUNTIME_SSE_1_7_104) return false;
 
         // CommonLib SE/AE Character slots. The player uses a separate table.
         const REL::Relocation<std::uintptr_t> table{RE::VTABLE_Character[0]};

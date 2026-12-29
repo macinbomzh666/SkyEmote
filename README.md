@@ -9,7 +9,7 @@ Use **Actor** to choose your character or a nearby humanoid NPC. In
 **Paired**, choose a partner to play an emote with an NPC or pair two NPCs.
 Local pairs work without PlayerHub.
 
-Direct pose packs support Skyrim 1.5.97, 1.6.1170, and 1.7.104.
+Direct pose packs support Steam Skyrim 1.5.97, 1.6.640, 1.6.1170, and 1.7.104.
 GOG 1.6.1179 support is experimental. These packs play
 locally without a behavior patch. Solo playback works without PlayerHub.
 When PlayerHub 3.2.0 or newer exposes its API, SkyEmote requests a pose
